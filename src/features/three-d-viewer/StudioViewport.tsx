@@ -1,0 +1,314 @@
+import React, { Suspense, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { Canvas } from '@react-three/fiber';
+import { ContactShadows, Environment } from '@react-three/drei';
+import {
+  Box,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Eye,
+  EyeOff,
+  Footprints,
+  Grid,
+  Layers,
+  Pause,
+  Play,
+  RotateCcw,
+  Scan,
+  Square,
+} from 'lucide-react';
+import { getTileById } from '../../data/tileCatalog';
+import { useAppStore } from '../../store/useAppStore';
+import type { CameraMode } from '../../types';
+import { getDisplayRoomName } from '../../utils/roomNaming';
+import { CameraController } from './CameraController';
+import { HouseScene } from './HouseScene';
+
+interface StudioViewportProps {
+  houseGroupRef: React.RefObject<THREE.Group | null>;
+}
+
+const CAMERA_MODES: { mode: CameraMode; label: string; icon: React.ReactNode }[] = [
+  { mode: 'dollhouse', label: 'Dollhouse', icon: <Box className="w-3.5 h-3.5" /> },
+  { mode: 'orbit', label: 'Orbit', icon: <Compass className="w-3.5 h-3.5" /> },
+  { mode: 'topdown', label: 'Top-Down', icon: <Layers className="w-3.5 h-3.5" /> },
+  { mode: 'walkthrough', label: 'Walkthrough', icon: <Footprints className="w-3.5 h-3.5" /> },
+];
+
+export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef }) => {
+  const cameraMode = useAppStore((s) => s.cameraMode);
+  const setCameraMode = useAppStore((s) => s.setCameraMode);
+  const isTouring = useAppStore((s) => s.isTouring);
+  const setIsTouring = useAppStore((s) => s.setIsTouring);
+  const floorPlan = useAppStore((s) => s.floorPlan);
+  const selectedRoomId = useAppStore((s) => s.selectedRoomId);
+  const selectRoom = useAppStore((s) => s.selectRoom);
+  const surfaceAssignments = useAppStore((s) => s.surfaceAssignments);
+  const showCeiling = useAppStore((s) => s.showCeiling);
+  const setShowCeiling = useAppStore((s) => s.setShowCeiling);
+  const showWalls = useAppStore((s) => s.showWalls);
+  const setShowWalls = useAppStore((s) => s.setShowWalls);
+  const showGrid = useAppStore((s) => s.showGrid);
+  const setShowGrid = useAppStore((s) => s.setShowGrid);
+  const triggerCameraFit = useAppStore((s) => s.triggerCameraFit);
+  const wallFilterMode = useAppStore((s) => s.wallFilterMode);
+  const setWallFilterMode = useAppStore((s) => s.setWallFilterMode);
+  const architecturalView = useAppStore((s) => s.architecturalView);
+  const setArchitecturalView = useAppStore((s) => s.setArchitecturalView);
+  const hiddenWallIds = useAppStore((s) => s.hiddenWallIds);
+  const resetHiddenWalls = useAppStore((s) => s.resetHiddenWalls);
+
+  const mobileMoveRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [joyOffset, setJoyOffset] = useState({ x: 0, y: 0 });
+
+  const handleJoystickPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.buttons !== 1 && e.pointerType === 'mouse') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxR = rect.width / 2 - 14;
+    let dx = e.clientX - cx;
+    let dy = e.clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
+    setJoyOffset({ x: dx, y: dy });
+    mobileMoveRef.current = { x: dx / maxR, y: dy / maxR };
+  };
+
+  const resetJoystick = () => {
+    setJoyOffset({ x: 0, y: 0 });
+    mobileMoveRef.current = { x: 0, y: 0 };
+  };
+
+  return (
+    <div className="relative w-full h-full bg-[#F4F3EE] overflow-hidden select-none">
+      <Canvas
+        shadows
+        dpr={[1, 2]}
+        camera={{ position: [15.5, 11.5, 16], fov: 42, near: 0.1, far: 120 }}
+        gl={{ antialias: true, preserveDrawingBuffer: true }}
+      >
+        <color attach="background" args={['#F4F3EE']} />
+        <fog attach="fog" args={['#F4F3EE', 32, 72]} />
+
+        {/* Architectural Studio Lighting */}
+        <ambientLight intensity={0.55} />
+        <hemisphereLight args={['#FFFDF9', '#D6CFC2', 0.45]} />
+        <directionalLight
+          position={[14, 22, 12]}
+          intensity={1.35}
+          castShadow
+          shadow-mapSize-width={2048}
+          shadow-mapSize-height={2048}
+          shadow-camera-left={-14}
+          shadow-camera-right={14}
+          shadow-camera-top={14}
+          shadow-camera-bottom={-14}
+          shadow-bias={-0.0004}
+        />
+        <directionalLight position={[-10, 12, -8]} intensity={0.35} color="#E8EEF5" />
+
+        <Suspense fallback={null}>
+          <Environment preset="apartment" environmentIntensity={0.35} />
+          <HouseScene houseGroupRef={houseGroupRef} />
+          <ContactShadows
+            position={[5.4, 0.002, 4.5]}
+            opacity={0.28}
+            scale={26}
+            blur={2.2}
+            far={4}
+          />
+        </Suspense>
+
+        <CameraController mobileMoveRef={mobileMoveRef} />
+      </Canvas>
+
+      {/* Top Floating Camera Mode Bar */}
+      <div className="absolute top-3 left-3 z-10 flex items-center gap-1 bg-white/95 backdrop-blur-md border border-[#E3E5E0] rounded-lg px-1.5 py-1 shadow-xs">
+        {CAMERA_MODES.map((item) => {
+          const active = cameraMode === item.mode;
+          return (
+            <button
+              key={item.mode}
+              onClick={() => setCameraMode(item.mode)}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#202B30] text-white'
+                  : 'text-[#78827D] hover:text-[#202A2A] hover:bg-[#F4F3EE]'
+              }`}
+            >
+              {item.icon}
+              <span className="hidden sm:inline">{item.label}</span>
+            </button>
+          );
+        })}
+        <button
+          onClick={() => setIsTouring(!isTouring)}
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+            isTouring
+              ? 'bg-[#2C9B70] text-white'
+              : 'text-[#2C9B70] hover:bg-[#2C9B70]/10'
+          }`}
+          title="Guided 3D House Tour"
+        >
+          {isTouring ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+          <span className="hidden sm:inline">{isTouring ? 'Touring' : 'Tour House'}</span>
+        </button>
+        <div className="w-px h-4 bg-[#E3E5E0] mx-0.5" />
+        <button
+          onClick={triggerCameraFit}
+          className="p-1.5 rounded-md text-[#78827D] hover:text-[#202A2A] hover:bg-[#F4F3EE] cursor-pointer"
+          title="Fit Building & Reset Camera"
+        >
+          <Scan className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={() => setShowGrid(!showGrid)}
+          className={`p-1.5 rounded-md cursor-pointer ${
+            showGrid ? 'text-[#202A2A] bg-[#F4F3EE]' : 'text-[#78827D] hover:bg-[#F4F3EE]'
+          }`}
+          title="Toggle Studio Grid"
+        >
+          <Grid className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Top-Right Visibility Controls */}
+      <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
+        <button
+          onClick={() => setArchitecturalView(!architecturalView)}
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border backdrop-blur-md transition-colors cursor-pointer ${
+            architecturalView
+              ? 'bg-[#2563EB] text-white border-[#2563EB]'
+              : 'bg-white/90 text-[#1F1E1C] border-[#E6E0D6] hover:bg-white'
+          }`}
+          title="Toggle Pure Architectural Geometry vs Tile Materials"
+        >
+          <span>{architecturalView ? 'Arch Clay' : 'Tile Mode'}</span>
+        </button>
+
+        <button
+          onClick={() => setShowCeiling(!showCeiling)}
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border backdrop-blur-md transition-colors cursor-pointer ${
+            showCeiling
+              ? 'bg-[#1F1E1C] text-white border-[#1F1E1C]'
+              : 'bg-white/90 text-[#1F1E1C] border-[#E6E0D6] hover:bg-white'
+          }`}
+          title="Toggle Ceiling"
+        >
+          {showCeiling ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+          <span>Ceiling</span>
+        </button>
+
+        <button
+          onClick={() => setShowWalls(!showWalls)}
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border backdrop-blur-md transition-colors cursor-pointer ${
+            showWalls
+              ? 'bg-white/90 text-[#1F1E1C] border-[#E6E0D6] hover:bg-white'
+              : 'bg-[#9A7B56] text-white border-[#9A7B56]'
+          }`}
+          title="Toggle All Walls"
+        >
+          {showWalls ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+          <span>Walls</span>
+        </button>
+
+        {showWalls && (
+          <select
+            value={wallFilterMode}
+            onChange={(e) =>
+              setWallFilterMode(e.target.value as 'all' | 'hide_exterior' | 'selected_room')
+            }
+            className="px-2 py-1.5 rounded-lg text-xs font-medium bg-white/90 text-[#1F1E1C] border border-[#E6E0D6] backdrop-blur-md cursor-pointer"
+            title="Wall Visibility Filter"
+          >
+            <option value="all">All Walls</option>
+            <option value="hide_exterior">Hide Exterior</option>
+            <option value="selected_room">Selected Room Only</option>
+          </select>
+        )}
+
+        {hiddenWallIds.length > 0 && (
+          <button
+            onClick={resetHiddenWalls}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white/90 text-[#9A7B56] border border-[#E6E0D6] hover:bg-white cursor-pointer"
+            title="Restore hidden walls"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Restore ({hiddenWallIds.length})</span>
+          </button>
+        )}
+      </div>
+
+      {/* Walkthrough Hint + Guided House Tour Bar + Mobile Joystick */}
+      {cameraMode === 'walkthrough' && (
+        <>
+          {isTouring ? (
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 bg-[#202B30]/92 text-white text-xs px-3 py-1.5 rounded-full backdrop-blur-md shadow-lg">
+              <button
+                onClick={() => {
+                  const idx = Math.max(0, floorPlan.rooms.findIndex((r) => r.id === selectedRoomId));
+                  const prev = floorPlan.rooms[(idx - 1 + floorPlan.rooms.length) % floorPlan.rooms.length];
+                  if (prev) selectRoom(prev.id, false);
+                }}
+                className="p-1 hover:bg-white/15 rounded-full cursor-pointer"
+                title="Previous Room"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="font-medium px-1">
+                {(() => {
+                  const r = floorPlan.rooms.find((rm) => rm.id === selectedRoomId) ?? floorPlan.rooms[0];
+                  if (!r) return 'House Tour';
+                  const assign = surfaceAssignments[`${r.id}::floor`];
+                  const tile = assign ? getTileById(assign.tileId) : null;
+                  return `${getDisplayRoomName(r, floorPlan.rooms)} (${r.areaSqM.toFixed(1)} m²)${tile ? ` · ${tile.name}` : ''}`;
+                })()}
+              </span>
+              <button
+                onClick={() => {
+                  const idx = Math.max(0, floorPlan.rooms.findIndex((r) => r.id === selectedRoomId));
+                  const next = floorPlan.rooms[(idx + 1) % floorPlan.rooms.length];
+                  if (next) selectRoom(next.id, false);
+                }}
+                className="p-1 hover:bg-white/15 rounded-full cursor-pointer"
+                title="Next Room"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setIsTouring(false)}
+                className="p-1 hover:bg-white/15 rounded-full text-red-300 cursor-pointer"
+                title="Stop Tour (Manual Walk)"
+              >
+                <Square className="w-3 h-3" />
+              </button>
+            </div>
+          ) : (
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 bg-[#202B30]/90 text-white text-xs px-3.5 py-1.5 rounded-full backdrop-blur-md pointer-events-none">
+              WASD / Arrows to walk · Space to jump · Shift to sprint · Drag to look · Click doors/windows · Esc to exit
+            </div>
+          )}
+
+          {/* Touch / Mobile Virtual Joystick */}
+          <div
+            onPointerDown={handleJoystickPointerMove}
+            onPointerMove={handleJoystickPointerMove}
+            onPointerUp={resetJoystick}
+            onPointerCancel={resetJoystick}
+            className="md:hidden absolute bottom-14 left-4 z-20 w-24 h-24 rounded-full bg-white/60 backdrop-blur-md border border-[#1F1E1C]/20 flex items-center justify-center touch-none"
+          >
+            <div
+              className="w-10 h-10 rounded-full bg-[#1F1E1C]/80 shadow-md transition-transform duration-75"
+              style={{ transform: `translate(${joyOffset.x}px, ${joyOffset.y}px)` }}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
