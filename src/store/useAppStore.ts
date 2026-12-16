@@ -7,21 +7,22 @@ import {
   saveCustomTiles,
   saveTileCollections,
 } from '../services/tileStudioStorage';
-import type {
-  AppPage,
-  CameraMode,
-  CVDiagnostics,
-  FloorPlanModel,
-  OpeningData,
-  RoomData,
-  SavedDesign,
-  StaircaseData,
-  SurfaceAssignment,
-  TileCatalogueDocument,
-  TileCollection,
-  TileLayoutMode,
-  TileProduct,
-  WallData,
+import {
+  isOutdoorSiteCategory,
+  type AppPage,
+  type CameraMode,
+  type CVDiagnostics,
+  type FloorPlanModel,
+  type OpeningData,
+  type RoomData,
+  type SavedDesign,
+  type StaircaseData,
+  type SurfaceAssignment,
+  type TileCatalogueDocument,
+  type TileCollection,
+  type TileLayoutMode,
+  type TileProduct,
+  type WallData,
 } from '../types';
 import type { DisplayUnit } from '../utils/units';
 import { recomputeRoomMetrics } from '../utils/geometry2d';
@@ -282,6 +283,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const firstRoom = plan.rooms[0];
     const defaultAssignments: Record<string, SurfaceAssignment> = {};
     plan.rooms.forEach((r, idx) => {
+      // Never auto-apply indoor floor tiles to outdoor site spaces (gardens, roads, parking) or lifts
+      if (isOutdoorSiteCategory(r.category) || r.category === 'lift') {
+        return;
+      }
       const tileId =
         idx % 3 === 0
           ? 'calacatta-oro-600x1200'
@@ -333,6 +338,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   addRoom: (room) =>
     set((state) => {
       const computed = recomputeRoomMetrics(room);
+      const skipTile = isOutdoorSiteCategory(computed.category) || computed.category === 'lift';
       const tile = getTileById('carrara-bianco-600x600');
       return {
         floorPlan: {
@@ -341,18 +347,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
         selectedRoomId: computed.id,
         selectedSurfaceId: `${computed.id}::floor`,
-        surfaceAssignments: {
-          ...state.surfaceAssignments,
-          [`${computed.id}::floor`]: {
-            surfaceId: `${computed.id}::floor`,
-            tileId: tile.id,
-            layout: 'straight',
-            rotationDeg: 0,
-            groutWidthMm: tile.defaultGroutWidthMm,
-            groutColor: tile.defaultGroutColor,
-            finishOverride: 'default',
-          },
-        },
+        surfaceAssignments: skipTile
+          ? state.surfaceAssignments
+          : {
+              ...state.surfaceAssignments,
+              [`${computed.id}::floor`]: {
+                surfaceId: `${computed.id}::floor`,
+                tileId: tile.id,
+                layout: 'straight',
+                rotationDeg: 0,
+                groutWidthMm: tile.defaultGroutWidthMm,
+                groutColor: tile.defaultGroutColor,
+                finishOverride: 'default',
+              },
+            },
       };
     }),
 

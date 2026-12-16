@@ -84,13 +84,20 @@ export function preprocessFloorPlan(
     preprocessedGray[i] = Math.max(0, Math.min(255, Math.round(v)));
   }
 
-  // Detect dark-blueprint polarity
-  let borderDark = 0;
-  for (let x = 0; x < w; x++) {
-    if (preprocessedGray[x] < 128) borderDark++;
-    if (preprocessedGray[(h - 1) * w + x] < 128) borderDark++;
+  // Detect dark-blueprint polarity ONLY if the majority of the entire drawing (>68%) is dark
+  // and at least 3 of the 4 outer corners are dark (prevents false inversion when a site-plan road touches one border).
+  let darkTotal = 0;
+  for (let i = 0; i < n; i++) {
+    if (preprocessedGray[i] < 110) darkTotal++;
   }
-  if (borderDark > w) {
+  const corners = [
+    preprocessedGray[2 * w + 2],
+    preprocessedGray[2 * w + (w - 3)],
+    preprocessedGray[(h - 3) * w + 2],
+    preprocessedGray[(h - 3) * w + (w - 3)],
+  ];
+  const darkCorners = corners.filter((c) => c < 110).length;
+  if (darkTotal > n * 0.68 && darkCorners >= 3) {
     for (let i = 0; i < n; i++) preprocessedGray[i] = 255 - preprocessedGray[i];
   }
 
@@ -125,10 +132,6 @@ export function preprocessFloorPlan(
       // Reject colored floor fills for structural wall & neutral threshold detection
       if (chroma[idx] > 24) continue;
 
-      if (val < 175) {
-        neutralThinMask[idx] = 1;
-      }
-
       const x0 = Math.max(0, x - radius);
       const x1 = Math.min(w - 1, x + radius);
       const area = (x1 - x0 + 1) * (y1 - y0 + 1);
@@ -139,9 +142,40 @@ export function preprocessFloorPlan(
         integral[y0 * (w + 1) + x0];
       const localMean = sum / area;
 
-      // Solid dark charcoal/black architectural walls OR locally dark neutral CAD strokes
-      if (val < 114 || (val < localMean - 26 && val < 138)) {
+      if (val < 175 || (val < 205 && val < localMean - 8)) {
+        neutralThinMask[idx] = 1;
+      }
+
+      // Solid dark charcoal/slate-grey architectural walls OR locally dark neutral CAD strokes
+      if (val < 116 || (val < localMean - 26 && val < 140)) {
         thresholdMask[idx] = 1;
+      }
+    }
+  }
+
+  // Also capture thick (>=5px solid) medium-slate-grey architectural piers/walls (val < 148, chroma <= 24)
+  // without admitting 1-4px furniture/balcony lines of similar luminance.
+  const solidGrey = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (preprocessedGray[i] < 148 && chroma[i] <= 24) solidGrey[i] = 1;
+  }
+  for (let y = 2; y < h - 2; y++) {
+    for (let x = 2; x < w - 2; x++) {
+      let all = true;
+      for (let dy = -2; dy <= 2 && all; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          if (!solidGrey[(y + dy) * w + (x + dx)]) {
+            all = false;
+            break;
+          }
+        }
+      }
+      if (all) {
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            thresholdMask[(y + dy) * w + (x + dx)] = 1;
+          }
+        }
       }
     }
   }
@@ -229,6 +263,136 @@ function buildStructuralWallMask(cleanMask: Uint8Array, w: number, h: number): U
         }
         solidCount++;
       }
+    }
+  }
+
+  // Preserve long, isolated 1D architectural partition lines (no parallel stair-tread / hatching sibling within 5..16px)
+  // so 2-3px commercial partition walls survive 5x5 erosion without turning stair treads or furniture into walls.
+  const minLineRun = Math.max(95, Math.round(Math.min(w, h) * 0.16));
+  for (let y = 16; y < h - 16; y++) {
+    let x = 0;
+    while (x < w) {
+      if (cleanMask[y * w + x]) {
+        const sx = x;
+        while (x < w && cleanMask[y * w + x]) x++;
+        const runLen = x - sx;
+        if (runLen >= minLineRun) {
+          const midX = (sx + x) >> 1;
+          let hasParallelSibling = false;
+          for (let dy = 5; dy <= 16; dy++) {
+            if (cleanMask[(y - dy) * w + midX] || cleanMask[(y + dy) * w + midX]) {
+              hasParallelSibling = true;
+              break;
+            }
+          }
+          if (!hasParallelSibling) {
+            for (let xx = sx; xx < x; xx++) {
+              structural[(y - 1) * w + xx] = 1;
+              structural[y * w + xx] = 1;
+              structural[(y + 1) * w + xx] = 1;
+            }
+          }
+        }
+      }
+      x++;
+    }
+  }
+  for (let x = 16; x < w - 16; x++) {
+    let y = 0;
+    while (y < h) {
+      if (cleanMask[y * w + x]) {
+        const sy = y;
+        while (y < h && cleanMask[y * w + x]) y++;
+        const runLen = y - sy;
+        if (runLen >= minLineRun) {
+          const midY = (sy + y) >> 1;
+          let hasParallelSibling = false;
+          for (let dx = 5; dx <= 16; dx++) {
+            if (cleanMask[midY * w + (x - dx)] || cleanMask[midY * w + (x + dx)]) {
+              hasParallelSibling = true;
+              break;
+            }
+          }
+          if (!hasParallelSibling) {
+            for (let yy = sy; yy < y; yy++) {
+              structural[yy * w + (x - 1)] = 1;
+              structural[yy * w + x] = 1;
+              structural[yy * w + (x + 1)] = 1;
+            }
+          }
+        }
+      }
+      y++;
+    }
+  }
+
+  // Second pass: recover 18..(minLineRun-1)px architectural partitions (lifts, meter rooms, cafe, foyers)
+  // that connect to existing structural walls at BOTH endpoints (within 4px) and have no stair-tread siblings.
+  const hasStructuralNear = (cx: number, cy: number, rad = 4): boolean => {
+    for (let dy = -rad; dy <= rad; dy++) {
+      const ny = cy + dy;
+      if (ny < 0 || ny >= h) continue;
+      for (let dx = -rad; dx <= rad; dx++) {
+        const nx = cx + dx;
+        if (nx >= 0 && nx < w && structural[ny * w + nx]) return true;
+      }
+    }
+    return false;
+  };
+  for (let y = 16; y < h - 16; y++) {
+    let x = 0;
+    while (x < w) {
+      if (cleanMask[y * w + x]) {
+        const sx = x;
+        while (x < w && cleanMask[y * w + x]) x++;
+        const runLen = x - sx;
+        if (runLen >= 18 && runLen < minLineRun) {
+          const midX = (sx + x) >> 1;
+          let hasParallelSibling = false;
+          for (let dy = 5; dy <= 16; dy++) {
+            if (cleanMask[(y - dy) * w + midX] || cleanMask[(y + dy) * w + midX]) {
+              hasParallelSibling = true;
+              break;
+            }
+          }
+          if (!hasParallelSibling && hasStructuralNear(sx, y) && hasStructuralNear(x - 1, y)) {
+            for (let xx = sx; xx < x; xx++) {
+              structural[(y - 1) * w + xx] = 1;
+              structural[y * w + xx] = 1;
+              structural[(y + 1) * w + xx] = 1;
+            }
+          }
+        }
+      }
+      x++;
+    }
+  }
+  for (let x = 16; x < w - 16; x++) {
+    let y = 0;
+    while (y < h) {
+      if (cleanMask[y * w + x]) {
+        const sy = y;
+        while (y < h && cleanMask[y * w + x]) y++;
+        const runLen = y - sy;
+        if (runLen >= 18 && runLen < minLineRun) {
+          const midY = (sy + y) >> 1;
+          let hasParallelSibling = false;
+          for (let dx = 5; dx <= 16; dx++) {
+            if (cleanMask[midY * w + (x - dx)] || cleanMask[midY * w + (x + dx)]) {
+              hasParallelSibling = true;
+              break;
+            }
+          }
+          if (!hasParallelSibling && hasStructuralNear(x, sy) && hasStructuralNear(x, y - 1)) {
+            for (let yy = sy; yy < y; yy++) {
+              structural[yy * w + (x - 1)] = 1;
+              structural[yy * w + x] = 1;
+              structural[yy * w + (x + 1)] = 1;
+            }
+          }
+        }
+      }
+      y++;
     }
   }
 
@@ -360,7 +524,7 @@ export function reconstructWallNetwork(
           let samples = 0;
           for (let sx = startX + 2; sx < x - 2; sx += 4) {
             let t = 1;
-            for (let dy = 1; dy <= 20 && y + dy < h; dy++) {
+            for (let dy = 1; dy <= 48 && y + dy < h; dy++) {
               if (closedH[(y + dy) * w + sx]) {
                 t++;
                 usedH[(y + dy) * w + sx] = 1;
@@ -370,7 +534,7 @@ export function reconstructWallNetwork(
             samples++;
           }
           const avgThick = samples > 0 ? thickSum / samples : 4;
-          if (avgThick >= 3 && avgThick <= 24) {
+          if (avgThick >= 3 && avgThick <= 22) {
             rawSegments.push({
               x1: startX,
               y1: y + avgThick / 2,
@@ -401,7 +565,7 @@ export function reconstructWallNetwork(
           let samples = 0;
           for (let sy = startY + 2; sy < y - 2; sy += 4) {
             let t = 1;
-            for (let dx = 1; dx <= 20 && x + dx < w; dx++) {
+            for (let dx = 1; dx <= 48 && x + dx < w; dx++) {
               if (closedV[sy * w + (x + dx)]) {
                 t++;
                 usedV[sy * w + (x + dx)] = 1;
@@ -411,7 +575,7 @@ export function reconstructWallNetwork(
             samples++;
           }
           const avgThick = samples > 0 ? thickSum / samples : 4;
-          if (avgThick >= 3 && avgThick <= 24) {
+          if (avgThick >= 3 && avgThick <= 22) {
             rawSegments.push({
               x1: x + avgThick / 2,
               y1: startY,
@@ -479,7 +643,7 @@ export function reconstructWallNetwork(
       }
     }
     const len = Math.hypot(a.x2 - a.x1, a.y2 - a.y1);
-    if (!connected && len < 80) {
+    if (!connected && len < 80 && a.thickness < 8) {
       furnitureFragmentsFiltered++;
       continue;
     }
@@ -508,6 +672,32 @@ export function reconstructWallNetwork(
   const mergedAcrossOpenings: ReconstructedSegment[] = [];
   const consumedIds = new Set<string>();
 
+  const hasThinFeatureInGap = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    orient: 'h' | 'v'
+  ): boolean => {
+    const steps = Math.max(8, Math.round(Math.hypot(x2 - x1, y2 - y1)));
+    let hits = 0;
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const gx = Math.round(x1 + (x2 - x1) * t);
+      const gy = Math.round(y1 + (y2 - y1) * t);
+      let found = false;
+      for (let d = -6; d <= 6 && !found; d++) {
+        const px = orient === 'h' ? gx : gx + d;
+        const py = orient === 'h' ? gy + d : gy;
+        if (px >= 0 && px < w && py >= 0 && py < h && neutralThinMask[py * w + px]) {
+          found = true;
+        }
+      }
+      if (found) hits++;
+    }
+    return hits / Math.max(1, steps - 1) >= 0.35;
+  };
+
   const bridgeAndMergeOpenings = (segs: ReconstructedSegment[], orient: 'h' | 'v') => {
     const sorted = [...segs].sort((u, v) => (orient === 'h' ? u.x1 - v.x1 : u.y1 - v.y1));
     let i = 0;
@@ -519,15 +709,28 @@ export function reconstructWallNetwork(
         if (orient === 'h') {
           if (Math.abs(current.y1 - next.y1) <= 10) {
             const gap = next.x1 - current.x2;
-            if (gap >= 18 && gap <= 85) {
+            const isExtPair = current.isExterior || next.isExterior;
+            const maxGap = isExtPair ? 220 : 85;
+            if (gap >= 18 && gap <= maxGap) {
               const yMid = (current.y1 + next.y1) / 2;
+              const hasFeature = hasThinFeatureInGap(current.x2, yMid, next.x1, yMid, 'h');
+              // Do not merge interior half-walls/piers across large open bays (>75px with no thin door/window line)
+              if (!isExtPair && gap > 75 && !hasFeature) {
+                j++;
+                continue;
+              }
+              // Only bridge wide exterior spans (>85px) when a thin glass/curtain-wall line is present
+              if (isExtPair && gap > 85 && !hasFeature) {
+                j++;
+                continue;
+              }
               bridgedOpenings.push({
                 x1: current.x2,
                 y1: yMid,
                 x2: next.x1,
                 y2: yMid,
                 widthPx: gap,
-                type: current.isExterior || next.isExterior ? 'window' : 'door',
+                type: isExtPair ? 'window' : 'door',
                 wallId: current.id,
               });
               current = {
@@ -546,15 +749,26 @@ export function reconstructWallNetwork(
         } else {
           if (Math.abs(current.x1 - next.x1) <= 10) {
             const gap = next.y1 - current.y2;
-            if (gap >= 18 && gap <= 85) {
+            const isExtPair = current.isExterior || next.isExterior;
+            const maxGap = isExtPair ? 220 : 85;
+            if (gap >= 18 && gap <= maxGap) {
               const xMid = (current.x1 + next.x1) / 2;
+              const hasFeature = hasThinFeatureInGap(xMid, current.y2, xMid, next.y1, 'v');
+              if (!isExtPair && gap > 75 && !hasFeature) {
+                j++;
+                continue;
+              }
+              if (isExtPair && gap > 85 && !hasFeature) {
+                j++;
+                continue;
+              }
               bridgedOpenings.push({
                 x1: xMid,
                 y1: current.y2,
                 x2: xMid,
                 y2: next.y1,
                 widthPx: gap,
-                type: current.isExterior || next.isExterior ? 'window' : 'door',
+                type: isExtPair ? 'window' : 'door',
                 wallId: current.id,
               });
               current = {
@@ -840,4 +1054,82 @@ function segmentsNear(a: ReconstructedSegment, b: ReconstructedSegment, tol: num
     if (dist <= tol) return true;
   }
   return false;
+}
+
+export interface DetectedColumnPx {
+  centerX: number;
+  centerY: number;
+  widthPx: number;
+  heightPx: number;
+  confidence: number;
+}
+
+/**
+ * Detects compact square/rectangular structural pillars (columns) in the binary wall mask
+ * that are too short to be full wall runs (8..28px per side, high fill density >= 0.65).
+ */
+export function detectStructuralColumns(
+  wallMask: Uint8Array,
+  w: number,
+  h: number
+): DetectedColumnPx[] {
+  const visited = new Uint8Array(w * h);
+  const columns: DetectedColumnPx[] = [];
+  const queue = new Int32Array(w * h);
+
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const start = y * w + x;
+      if (!wallMask[start] || visited[start]) continue;
+
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = start;
+      visited[start] = 1;
+
+      let minX = x;
+      let maxX = x;
+      let minY = y;
+      let maxY = y;
+      let count = 0;
+
+      while (head < tail) {
+        const idx = queue[head++];
+        const cx = idx % w;
+        const cy = (idx / w) | 0;
+        count++;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+
+        if (count > 900) continue; // Large wall run, not a standalone column
+
+        const neighbors = [idx - 1, idx + 1, idx - w, idx + w];
+        for (const nIdx of neighbors) {
+          if (nIdx >= 0 && nIdx < w * h && wallMask[nIdx] && !visited[nIdx]) {
+            visited[nIdx] = 1;
+            queue[tail++] = nIdx;
+          }
+        }
+      }
+
+      const bw = maxX - minX + 1;
+      const bh = maxY - minY + 1;
+      const aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+      const fill = count / (bw * bh);
+
+      if (bw >= 8 && bw <= 28 && bh >= 8 && bh <= 28 && aspect <= 1.8 && fill >= 0.65) {
+        columns.push({
+          centerX: (minX + maxX) / 2,
+          centerY: (minY + maxY) / 2,
+          widthPx: bw,
+          heightPx: bh,
+          confidence: Number(Math.min(0.95, 0.6 + fill * 0.35).toFixed(2)),
+        });
+      }
+    }
+  }
+
+  return columns;
 }

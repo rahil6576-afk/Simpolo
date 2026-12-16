@@ -39,7 +39,6 @@ export function detectStaircases(options: {
   const staircases: StaircaseData[] = [];
 
   const hasStairOcr = roomLabels.some((l) => /STAIR|STAIRCASE/i.test(l.label));
-  if (floors <= 1 && !hasStairOcr) return [];
   const maxTreadLum = 165;
 
   const minLen = Math.max(16, Math.round(0.65 * pixelsPerMeter));
@@ -93,7 +92,10 @@ export function detectStaircases(options: {
       const meanGap = gaps.reduce((a, b) => a + b, 0) / gaps.length;
       const variance = gaps.reduce((a, g) => a + (g - meanGap) ** 2, 0) / gaps.length;
       const lenSpread = Math.max(...cluster.map((c) => c.len)) - Math.min(...cluster.map((c) => c.len));
-      if (Math.sqrt(variance) <= 2.5 && lenSpread <= 6) {
+      const minClusterCount = floors > 1 || hasStairOcr ? 5 : 6;
+      const maxStdDev = floors > 1 || hasStairOcr ? 2.5 : 1.6;
+      const maxLenSpread = floors > 1 || hasStairOcr ? 6 : 4;
+      if (cluster.length >= minClusterCount && Math.sqrt(variance) <= maxStdDev && lenSpread <= maxLenSpread) {
         const minX = Math.min(...cluster.map((c) => c.x1)) / pixelsPerMeter;
         const maxX = Math.max(...cluster.map((c) => c.x2)) / pixelsPerMeter;
         const minY = cluster[0].y1 / pixelsPerMeter;

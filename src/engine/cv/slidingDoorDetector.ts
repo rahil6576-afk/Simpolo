@@ -102,7 +102,7 @@ export function classifyOpenings(options: {
     let panelCount = op.panelCount;
     let slidingDirection = op.slidingDirection;
 
-    if (connectsOpenSpace && op.width >= 0.95) {
+    if (op.type !== 'window' && op.type !== 'sliding_window' && connectsOpenSpace && op.width >= 0.95) {
       nextType = 'sliding_door';
       panelCount = op.width >= 2.0 ? 3 : 2;
       slidingDirection = 'center';

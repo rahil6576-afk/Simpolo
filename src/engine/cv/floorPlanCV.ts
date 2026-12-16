@@ -1,23 +1,28 @@
 import type {
   ArchitecturalComponent,
   CVDiagnostics,
+  ColumnData,
   FloorPlanModel,
+  LiftData,
   OpeningData,
   Point2D,
   RoomData,
   StaircaseData,
   WallData,
 } from '../../types';
+import { isOutdoorSiteCategory } from '../../types';
 import { imagePxToWorldMeters } from '../../utils/coordinateTransform';
-import { computeInteriorLabelPoint, computePolygonArea, computePolygonBounds } from '../../utils/geometry2d';
+import { computeInteriorLabelPoint, computePolygonArea, computePolygonBounds, isPointInPolygon2D } from '../../utils/geometry2d';
 import { deskewCanvas, estimateSkewAngleDeg } from './deskew';
 import { runArchitecturalOCR } from './ocrService';
+import { classifyArchitecturalPlan } from './planClassifier';
 import { cleanPolygonVertices, isValidRoomPolygon } from './polygonValidation';
 import { inferCategoryFromLabel, reconstructRoomPolygons } from './roomReconstruction';
 import { classifyOpenings } from './slidingDoorDetector';
+import { detectStaircases } from './staircaseDetector';
 import { buildArchitecturalTopology } from './topologyGraph';
 import { buildWallGraph } from './wallGraph';
-import { reconstructWallNetwork } from './wallReconstruction';
+import { detectStructuralColumns, reconstructWallNetwork } from './wallReconstruction';
 
 export interface CVAnalysisResult {
   plan: FloorPlanModel;
@@ -50,6 +55,62 @@ function grayArrayToDataUrl(arr: Uint8Array, w: number, h: number, isBinary = fa
   }
   ctx.putImageData(imgData, 0, 0);
   return c.toDataURL('image/png');
+}
+
+interface CubiCasaRoomPred {
+  id: string;
+  cubiClass: string;
+  polygonPx: Point2D[];
+  areaPx: number;
+  centerX: number;
+  centerY: number;
+  confidence: number;
+}
+
+interface CubiCasaWallSeg {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  thickness: number;
+  orientation: 'h' | 'v';
+  confidence: number;
+}
+
+interface CubiCasaOpeningPred {
+  type: 'door' | 'window';
+  bbox: [number, number, number, number];
+  center: [number, number];
+  confidence: number;
+}
+
+interface CubiCasaInferResponse {
+  rooms: CubiCasaRoomPred[];
+  wallSegments: CubiCasaWallSeg[];
+  openings: CubiCasaOpeningPred[];
+}
+
+async function fetchCubiCasaPredictions(canvas: HTMLCanvasElement): Promise<CubiCasaInferResponse> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    const res = await fetch('http://127.0.0.1:8000/cubicasa-infer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageDataUrl: canvas.toDataURL('image/png') }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { rooms: [], wallSegments: [], openings: [] };
+    const data = await res.json();
+    return {
+      rooms: Array.isArray(data?.rooms) ? data.rooms : [],
+      wallSegments: Array.isArray(data?.wallSegments) ? data.wallSegments : [],
+      openings: Array.isArray(data?.openings) ? data.openings : [],
+    };
+  } catch {
+    return { rooms: [], wallSegments: [], openings: [] };
+  }
 }
 
 export async function analyzeFloorPlanImage(options: {
@@ -86,8 +147,114 @@ export async function analyzeFloorPlanImage(options: {
   // 1 & 2. Preprocessing + Wall Network Reconstruction
   const wallNet = reconstructWallNetwork(rgba, w, h);
 
-  // 3. Architectural OCR (2x upscaled, wall-masked for crisp text & dimensions)
-  const ocr = await runArchitecturalOCR(canvas, options.textHints ?? [], wallNet.cleanWallMask);
+  // 3. Architectural OCR + Hybrid CubiCasa5k Semantic Inference (parallel)
+  const [ocr, cubiRes] = await Promise.all([
+    runArchitecturalOCR(canvas, options.textHints ?? [], wallNet.cleanWallMask),
+    fetchCubiCasaPredictions(canvas),
+  ]);
+  const cubiRooms = cubiRes.rooms;
+
+  // Fuse CubiCasa neural wall segments not already covered by OpenCV walls,
+  // but reject hallucinated CubiCasa walls spanning across empty open bays or thin glass curtain walls (<35% solid mask support).
+  const hasSolidMaskSupport = (cw: { x1: number; y1: number; x2: number; y2: number; orientation: 'h' | 'v' }) => {
+    const steps = Math.max(8, Math.round(Math.hypot(cw.x2 - cw.x1, cw.y2 - cw.y1) / 3));
+    let hits = 0;
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const px = Math.round(cw.x1 + (cw.x2 - cw.x1) * t);
+      const py = Math.round(cw.y1 + (cw.y2 - cw.y1) * t);
+      let found = false;
+      for (let d = -4; d <= 4 && !found; d++) {
+        const sx = cw.orientation === 'h' ? px : px + d;
+        const sy = cw.orientation === 'h' ? py + d : py;
+        if (sx >= 0 && sx < w && sy >= 0 && sy < h && wallNet.cleanWallMask[sy * w + sx]) {
+          found = true;
+        }
+      }
+      if (found) hits++;
+    }
+    return hits / (steps + 1) >= 0.35;
+  };
+
+  let cubiWallIdx = 1;
+  for (const cw of cubiRes.wallSegments) {
+    if (cw.confidence < 0.45) continue;
+    if (!hasSolidMaskSupport(cw)) continue;
+    const isDup = wallNet.mergedWalls.some((ow) => {
+      if (ow.orientation !== cw.orientation) return false;
+      if (cw.orientation === 'h') {
+        return (
+          Math.abs(ow.y1 - cw.y1) <= 14 &&
+          Math.min(ow.x2, cw.x2) - Math.max(ow.x1, cw.x1) >= 16
+        );
+      }
+      return (
+        Math.abs(ow.x1 - cw.x1) <= 14 &&
+        Math.min(ow.y2, cw.y2) - Math.max(ow.y1, cw.y1) >= 16
+      );
+    });
+    if (!isDup) {
+      wallNet.mergedWalls.push({
+        id: `cubi_wall_${cubiWallIdx++}`,
+        x1: cw.x1,
+        y1: cw.y1,
+        x2: cw.x2,
+        y2: cw.y2,
+        thickness: cw.thickness,
+        orientation: cw.orientation,
+        isExterior: false,
+        disconnected: false,
+      });
+    }
+  }
+
+  // Fuse CubiCasa detected doors & windows onto nearest structural wall if not already bridged
+  for (const co of cubiRes.openings) {
+    const isWindow = co.type === 'window';
+    const isDoor = co.type === 'door';
+    if (!isDoor && !isWindow) continue;
+    if (isDoor && co.confidence < 0.42) continue;
+    if (isWindow && co.confidence < 0.3) continue;
+    const [cx, cy] = co.center;
+    const alreadyBridged = wallNet.bridgedOpenings.some(
+      (bo) => Math.hypot((bo.x1 + bo.x2) / 2 - cx, (bo.y1 + bo.y2) / 2 - cy) <= 28
+    );
+    if (alreadyBridged) continue;
+    const [bx0, by0, bx1, by1] = co.bbox;
+    const bw = Math.max(18, bx1 - bx0);
+    const bh = Math.max(18, by1 - by0);
+    const nearest = wallNet.mergedWalls.find((wl) => {
+      const dx = wl.x2 - wl.x1;
+      const dy = wl.y2 - wl.y1;
+      const lSq = dx * dx + dy * dy;
+      const t = lSq < 1e-6 ? 0 : Math.max(0, Math.min(1, ((cx - wl.x1) * dx + (cy - wl.y1) * dy) / lSq));
+      return Math.hypot(cx - (wl.x1 + t * dx), cy - (wl.y1 + t * dy)) <= 24;
+    });
+    if (nearest) {
+      const opType = isWindow ? ('window' as const) : ('door' as const);
+      if (nearest.orientation === 'h') {
+        wallNet.bridgedOpenings.push({
+          x1: cx - bw / 2,
+          y1: nearest.y1,
+          x2: cx + bw / 2,
+          y2: nearest.y1,
+          widthPx: bw,
+          type: opType,
+          wallId: nearest.id,
+        });
+      } else {
+        wallNet.bridgedOpenings.push({
+          x1: nearest.x1,
+          y1: cy - bh / 2,
+          x2: nearest.x1,
+          y2: cy + bh / 2,
+          widthPx: bh,
+          type: opType,
+          wallId: nearest.id,
+        });
+      }
+    }
+  }
 
   // 4. Planar Room & Open-Space Polygon Reconstruction
   const { rooms: rawRooms, candidateCount, unmatchedLabels } = reconstructRoomPolygons({
@@ -139,7 +306,15 @@ export async function analyzeFloorPlanImage(options: {
         maxX = Math.max(maxX, wl.x1, wl.x2);
       });
       const spanPx = Math.max(120, maxX - minX);
-      pixelsPerMeter = spanPx / Math.max(10, options.knownWallMeters * 2.8);
+      const preClass = classifyArchitecturalPlan(ocr.roomLabels, []);
+      const isCommercialOrSite =
+        preClass.primaryCategory === 'commercial' ||
+        preClass.primaryCategory === 'office' ||
+        preClass.primaryCategory === 'industrial' ||
+        preClass.primaryCategory === 'site_landscape' ||
+        preClass.primaryCategory === 'mixed_use';
+      const assumedSpanMeters = isCommercialOrSite ? 45 : Math.max(10, options.knownWallMeters * 2.8);
+      pixelsPerMeter = spanPx / assumedSpanMeters;
     }
   }
 
@@ -246,9 +421,17 @@ export async function analyzeFloorPlanImage(options: {
     const lengthM = Number(bounds.length.toFixed(2));
 
     const matchedLabel = rr.matchedLabel?.label?.trim();
+    const cubiMatch = cubiRooms.find(
+      (cr) =>
+        cr.cubiClass !== 'Other rooms' &&
+        isPointInPolygon2D(cr.centerX / pixelsPerMeter, cr.centerY / pixelsPerMeter, polyM)
+    );
     let labelText = matchedLabel ?? '';
     let isAmbiguous = false;
-    if (!labelText) {
+    if (!labelText && cubiMatch && cubiMatch.confidence >= 0.65) {
+      labelText = cubiMatch.cubiClass === 'Outdoor' ? 'Balcony / Outdoor' : cubiMatch.cubiClass;
+      isAmbiguous = true;
+    } else if (!labelText) {
       isAmbiguous = true;
       if (rr.spaceType === 'open') {
         const openCount = rooms.filter((r) => r.spaceType === 'open' && !r.ocrLabel).length + 1;
@@ -258,9 +441,10 @@ export async function analyzeFloorPlanImage(options: {
         labelText = `Unlabeled Space ${unlabeledCount}`;
       }
     }
-    const category = matchedLabel
-      ? inferCategoryFromLabel(labelText, areaSqM, rr.spaceType)
-      : 'other';
+    const category =
+      matchedLabel || (cubiMatch && cubiMatch.confidence >= 0.65)
+        ? inferCategoryFromLabel(labelText, areaSqM, rr.spaceType)
+        : 'other';
 
     let dimensionDiscrepancy: string | undefined;
     if (rr.matchedDim) {
@@ -290,7 +474,11 @@ export async function analyzeFloorPlanImage(options: {
       ocrText: rr.matchedLabel?.rawText,
       ocrConfidence: rr.matchedLabel?.confidence,
       matchingConfidence: rr.matchingConfidence,
-      detectionSource: rr.matchedLabel ? ['opencv', 'ocr'] : ['opencv'],
+      detectionSource: [
+        ...(cubiRooms.length > 0 ? (['cubicasa'] as const) : []),
+        'opencv' as const,
+        ...(rr.matchedLabel ? (['ocr'] as const) : []),
+      ],
       verified: false,
       verificationStatus: !validation.valid
         ? 'needs_correction'
@@ -368,9 +556,74 @@ export async function analyzeFloorPlanImage(options: {
     pixelsPerMeter,
   });
 
-  // Automatic staircase placement disabled to prevent false-positive stairs on floor plans;
-  // staircases can still be added explicitly via manual editor tools.
-  const staircases: StaircaseData[] = [];
+  // Classify architectural plan (residential / commercial / office / industrial / site_landscape / mixed_use)
+  const planClassification = classifyArchitecturalPlan(
+    ocr.roomLabels,
+    rooms.map((r) => r.category)
+  );
+
+  // Tag outdoor/site spaces and indoor circulation spaces accurately so outdoor sites are never treated as indoor rooms or balconies
+  for (const r of rooms) {
+    if (isOutdoorSiteCategory(r.category)) {
+      r.spaceType = 'outdoor_site';
+    } else if (
+      r.spaceType !== 'open' &&
+      (r.category === 'corridor' || r.category === 'hallway' || r.category === 'lift_lobby')
+    ) {
+      r.spaceType = 'circulation';
+    }
+  }
+
+  // Extract lifts from rooms classified as 'lift'
+  const lifts: LiftData[] = rooms
+    .filter((r) => r.category === 'lift')
+    .map((r, idx) => {
+      const bounds = computePolygonBounds(r.polygon);
+      return {
+        id: `lift_${idx + 1}`,
+        label: r.name || `Lift ${idx + 1}`,
+        polygon: r.polygon,
+        center: computeInteriorLabelPoint(r.polygon),
+        widthMeters: Number(bounds.width.toFixed(2)),
+        lengthMeters: Number(bounds.length.toFixed(2)),
+        associatedRoomIds: r.adjacentRoomIds ?? [],
+        confidence: r.confidence,
+        source: 'auto',
+      };
+    });
+
+  // Extract structural columns when commercial/site/mixed-use or general pillars are present
+  const detectedCols = detectStructuralColumns(wallNet.cleanWallMask, w, h);
+  const columns: ColumnData[] = detectedCols.slice(0, 64).map((col, idx) => {
+    const [cx, cz] = imagePxToWorldMeters(col.centerX, col.centerY, {
+      imageWidthPx: w,
+      imageHeightPx: h,
+      pixelsPerMeter,
+      rotationDeg: 0,
+    });
+    return {
+      id: `col_${idx + 1}`,
+      center: [Number(cx.toFixed(2)), Number(cz.toFixed(2))],
+      widthMeters: Number(Math.max(0.2, col.widthPx / pixelsPerMeter).toFixed(2)),
+      depthMeters: Number(Math.max(0.2, col.heightPx / pixelsPerMeter).toFixed(2)),
+      shape: 'rectangular',
+      confidence: col.confidence,
+      source: 'auto',
+    };
+  });
+
+  // Detect staircases from parallel evenly-spaced tread lines + OCR markers
+  const staircases: StaircaseData[] = detectStaircases({
+    neutralThinMask: wallNet.neutralThinMask,
+    structuralMask: wallNet.cleanWallMask,
+    preprocessedGray: wallNet.preprocessedGray,
+    w,
+    h,
+    pixelsPerMeter,
+    ceilingHeight: options.ceilingHeight,
+    floors: options.floors,
+    roomLabels: ocr.roomLabels,
+  });
 
   // Build explicit Architectural Topology Graph & Planar Wall Graph
   const topology = buildArchitecturalTopology({
@@ -427,6 +680,16 @@ export async function analyzeFloorPlanImage(options: {
         associatedRoomIds: [r.id],
         confidence: r.confidence,
       })),
+    ...columns.map((c) => ({
+      id: `comp_${c.id}`,
+      type: 'column' as const,
+      position: c.center,
+      width: c.widthMeters,
+      length: c.depthMeters,
+      orientationDeg: 0,
+      associatedRoomIds: [],
+      confidence: c.confidence,
+    })),
   ];
 
   const processingMs = Math.round(performance.now() - t0);
@@ -493,10 +756,13 @@ export async function analyzeFloorPlanImage(options: {
       ceilingHeight: options.ceilingHeight,
       floors: options.floors,
       unitSystem: 'meters',
+      planCategories: planClassification.categories,
       rooms: topology.rooms,
       walls,
       openings: classifiedOpenings,
       staircases,
+      lifts,
+      columns,
       topologyEdges: topology.edges,
       wallGraph,
       components,

@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseDimensionText } from '../src/engine/cv/ocrService.ts';
-import { reconstructRoomPolygons } from '../src/engine/cv/roomReconstruction.ts';
+import { parseDimensionText, isRoomKeyword } from '../src/engine/cv/ocrService.ts';
+import { classifyArchitecturalPlan } from '../src/engine/cv/planClassifier.ts';
+import { inferCategoryFromLabel, reconstructRoomPolygons } from '../src/engine/cv/roomReconstruction.ts';
 import { classifyOpenings } from '../src/engine/cv/slidingDoorDetector.ts';
 import { detectStaircases } from '../src/engine/cv/staircaseDetector.ts';
 import { buildArchitecturalTopology } from '../src/engine/cv/topologyGraph.ts';
-import { reconstructWallNetwork } from '../src/engine/cv/wallReconstruction.ts';
+import { detectStructuralColumns, reconstructWallNetwork } from '../src/engine/cv/wallReconstruction.ts';
+import { isOutdoorSiteCategory } from '../src/types/index.ts';
 import { DEMO_APARTMENT, DEMO_DEFAULT_ASSIGNMENTS } from '../src/data/demoApartment.ts';
 import { validateRoomSynchronization } from '../src/engine/geometry/roomSyncValidation.ts';
+import { buildRoomFloorGeometry, buildWallGeometry } from '../src/engine/geometry/houseGeometryBuilder.ts';
 import { buildWallGraph } from '../src/engine/cv/wallGraph.ts';
 import { evaluateRecognitionQuality } from '../src/engine/cv/evaluationMetrics.ts';
 import { computeInteriorLabelPoint, isPointInPolygon2D } from '../src/utils/geometry2d.ts';
@@ -374,4 +377,129 @@ test('builds planar wall graph and evaluates room recall, IoU, and name accuracy
   assert.equal(report.roomDetectionRecall, 1);
   assert.equal(report.meanPolygonIoU, 1);
   assert.equal(report.nameAssociationAccuracy, 1);
+});
+
+test('classifies commercial + site plans and separates outdoor site spaces from indoor rooms', () => {
+  const commercialLabels = [
+    { label: 'Reception', rawText: 'RECEPTION' },
+    { label: 'Office', rawText: 'OFFICE 101' },
+    { label: 'Cafeteria', rawText: 'CAFETERIA' },
+    { label: 'Lift Lobby', rawText: 'LIFT LOBBY' },
+    { label: 'Parking Bay', rawText: 'PARKING' },
+    { label: 'Garden', rawText: 'GARDEN' },
+    { label: 'Road', rawText: 'ROAD' },
+  ];
+
+  for (const lbl of commercialLabels) {
+    assert.equal(isRoomKeyword(lbl.rawText), true, `Expected commercial/site keyword recognized: ${lbl.rawText}`);
+  }
+
+  const classification = classifyArchitecturalPlan(commercialLabels);
+  assert.ok(classification.categories.includes('commercial'), 'Expected commercial category');
+  assert.ok(classification.categories.includes('office'), 'Expected office category');
+  assert.ok(classification.categories.includes('site_landscape'), 'Expected site_landscape category');
+  assert.equal(classification.config.detectOutdoorSite, true);
+  assert.equal(classification.config.detectLiftsAndColumns, true);
+
+  // Verify category inference & non-tiling guard for outdoor site spaces
+  assert.equal(inferCategoryFromLabel('Office', 20), 'office');
+  assert.equal(inferCategoryFromLabel('Lift Lobby', 12), 'lift_lobby');
+  assert.equal(inferCategoryFromLabel('Lift', 4), 'lift');
+  assert.equal(inferCategoryFromLabel('Garden', 40), 'garden');
+  assert.equal(inferCategoryFromLabel('Parking Bay', 18), 'parking_bay');
+  assert.equal(inferCategoryFromLabel('Road', 50), 'road');
+
+  assert.equal(isOutdoorSiteCategory('garden'), true);
+  assert.equal(isOutdoorSiteCategory('parking_bay'), true);
+  assert.equal(isOutdoorSiteCategory('road'), true);
+  assert.equal(isOutdoorSiteCategory('walkway'), true);
+  assert.equal(isOutdoorSiteCategory('office'), false);
+  assert.equal(isOutdoorSiteCategory('reception'), false);
+});
+
+test('detects compact structural columns without confusing long walls', () => {
+  const w = 120;
+  const h = 120;
+  const mask = new Uint8Array(w * h);
+  // Draw a 14x14 square column at (30..43, 30..43)
+  for (let y = 30; y <= 43; y++) {
+    for (let x = 30; x <= 43; x++) {
+      mask[y * w + x] = 1;
+    }
+  }
+  // Draw a 80x6 wall run at (20..99, 90..95)
+  for (let y = 90; y <= 95; y++) {
+    for (let x = 20; x <= 99; x++) {
+      mask[y * w + x] = 1;
+    }
+  }
+  const cols = detectStructuralColumns(mask, w, h);
+  assert.equal(cols.length, 1, 'Expected exactly 1 compact column detected');
+  assert.ok(Math.abs(cols[0].centerX - 36.5) <= 1);
+  assert.ok(Math.abs(cols[0].centerY - 36.5) <= 1);
+});
+
+test('validates end-to-end 2D-to-3D geometry pipeline consistency across all 4 stages', () => {
+  const sync = validateRoomSynchronization(DEMO_APARTMENT, DEMO_DEFAULT_ASSIGNMENTS);
+  assert.equal(sync.valid, true, `Expected demo ground-truth sync pass, got: ${sync.issues.join('; ')}`);
+
+  for (const room of DEMO_APARTMENT.rooms) {
+    const floorGeom = buildRoomFloorGeometry(room.polygon);
+    const pos = floorGeom.attributes.position;
+    assert.ok(pos && pos.count >= 3, `Expected valid 3D floor geometry for ${room.id}`);
+    floorGeom.dispose();
+  }
+
+  for (const wall of DEMO_APARTMENT.walls) {
+    const ops = DEMO_APARTMENT.openings.filter((o) => o.wallId === wall.id);
+    const { geometry, length } = buildWallGeometry(wall, ops);
+    assert.ok(length > 0.05, `Expected positive wall length for ${wall.id}`);
+    assert.ok(geometry.attributes.position.count >= 12, `Expected extruded 3D wall mesh for ${wall.id}`);
+    geometry.dispose();
+  }
+});
+
+test('preserves interior half-wall piers without merging across wide open bays', () => {
+  const w = 520;
+  const h = 300;
+  const rgba = new Uint8ClampedArray(w * h * 4).fill(250);
+  const drawRect = (x1: number, y1: number, x2: number, y2: number, g: number) => {
+    for (let y = y1; y <= y2; y++) {
+      for (let x = x1; x <= x2; x++) {
+        const i = (y * w + x) * 4;
+        rgba[i] = g;
+        rgba[i + 1] = g;
+        rgba[i + 2] = g;
+        rgba[i + 3] = 255;
+      }
+    }
+  };
+
+  // Outer perimeter walls
+  drawRect(40, 40, 480, 48, 85);
+  drawRect(40, 252, 480, 260, 85);
+  drawRect(40, 40, 48, 260, 85);
+  drawRect(472, 40, 480, 260, 85);
+
+  // Two interior vertical half-wall piers separated by a 104px wide open bay (y: 90..194)
+  drawRect(256, 48, 266, 90, 85);
+  drawRect(256, 194, 266, 252, 85);
+
+  const wn = reconstructWallNetwork(rgba, w, h);
+  const rr = reconstructRoomPolygons({
+    width: w,
+    height: h,
+    mergedWalls: wn.mergedWalls,
+    bridgedOpenings: wn.bridgedOpenings,
+    cleanWallMask: wn.cleanWallMask,
+    roomLabels: [{ label: 'Office', rawText: 'OFFICE 1301', centerX: 160, centerY: 150, confidence: 0.95 }],
+    dimensions: [],
+  });
+
+  // The two interior piers must NOT be merged across the 104px bay, keeping 1 unified hall
+  const interiorVertPiers = wn.mergedWalls.filter(
+    (wl) => wl.orientation === 'v' && !wl.isExterior && Math.abs(wl.x1 - 261) <= 10
+  );
+  assert.equal(interiorVertPiers.length, 2, 'Expected 2 separate interior half-wall piers, not 1 merged full wall');
+  assert.equal(rr.rooms.length, 1, 'Expected open-plan hall with half-wall piers to remain 1 unified space');
 });

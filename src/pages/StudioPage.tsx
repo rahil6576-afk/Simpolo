@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Calculator, Check, Columns2, Download, Eye, EyeOff, GitCompare, Home, Layers, Pencil, Save, X } from 'lucide-react';
 import { StudioHeader } from '../components/StudioHeader';
+import { PipelineDebugModal } from '../features/debug/PipelineDebugModal';
 import { getTileById } from '../data/tileCatalog';
 import { exportHouseToGLB } from '../engine/geometry/glbExporter';
 import { CalculatorModal } from '../features/price-calculator/CalculatorModal';
@@ -15,6 +16,7 @@ import { formatArea } from '../utils/units';
 
 export const StudioPage: React.FC = () => {
   const floorPlan = useAppStore((s) => s.floorPlan);
+  const cvDiagnostics = useAppStore((s) => s.cvDiagnostics);
   const uploadedFile = useAppStore((s) => s.uploadedFile);
   const displayUnit = useAppStore((s) => s.displayUnit);
   const selectedRoomId = useAppStore((s) => s.selectedRoomId);
@@ -33,6 +35,7 @@ export const StudioPage: React.FC = () => {
   const [compareOpen, setCompareOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [pipelineDebugOpen, setPipelineDebugOpen] = useState(false);
   const [saveProjectName, setSaveProjectName] = useState('');
   const [saveImageName, setSaveImageName] = useState('');
   const [editingRoomId, setEditingRoomId] = useState<string | null>(null);
@@ -107,6 +110,15 @@ export const StudioPage: React.FC = () => {
             >
               <Columns2 className="w-3.5 h-3.5" />
               <span className="hidden md:inline">2D | 3D</span>
+            </button>
+
+            <button
+              onClick={() => setPipelineDebugOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E3E5E0] text-xs font-medium hover:bg-[#F4F3EE] cursor-pointer"
+              title="4-Stage Pipeline Debugger"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#202B30]" />
+              <span className="hidden lg:inline">Debug</span>
             </button>
 
             <button
@@ -501,6 +513,14 @@ export const StudioPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      <PipelineDebugModal
+        open={pipelineDebugOpen}
+        onClose={() => setPipelineDebugOpen(false)}
+        floorPlan={floorPlan}
+        surfaceAssignments={surfaceAssignments}
+        cvDiagnostics={cvDiagnostics}
+      />
     </div>
   );
 };

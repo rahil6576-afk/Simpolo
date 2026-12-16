@@ -43,6 +43,23 @@ ROOM_PATTERNS: List[Tuple[re.Pattern[str], str, str]] = [
     (re.compile(r"[S5]T[O0]R[E3]", re.I), "other", "Store Room"),
     (re.compile(r"PA[S5]{2}AG[E3]|C[O0]RR[I1]D[O0]R", re.I), "hallway", "Passage"),
     (re.compile(r"UT[I1][L1][I1]TY", re.I), "other", "Utility Room"),
+    (re.compile(r"L[I1]FT\s*L[O0]BBY|ELEVAT[O0]R\s*L[O0]BBY", re.I), "lift_lobby", "Lift Lobby"),
+    (re.compile(r"\bL[I1]FT\b|\bELEVAT[O0]R\b", re.I), "lift", "Lift"),
+    (re.compile(r"RECEPT[I1][O0]N|WA[I1]T[I1]NG", re.I), "reception", "Reception"),
+    (re.compile(r"CAFETER[I1]A|CANTEEN|\bCAFE\b", re.I), "cafeteria", "Cafeteria"),
+    (re.compile(r"METER\s*R[O0]{2}M|P[O0]WER\s*R[O0]{2}M|ELECTR[I1]C", re.I), "service_room", "Power / Meter Room"),
+    (re.compile(r"C[O0]NFERENCE|MEET[I1]NG|[O0]FF[I1]CE|CAB[I1]N", re.I), "office", "Office"),
+    (re.compile(r"C[O0]RR[I1]D[O0]R", re.I), "corridor", "Corridor"),
+    (re.compile(r"[S5]ERV[I1]CE|SERVER", re.I), "service_room", "Service Room"),
+    (re.compile(r"L[O0]AD[I1]NG|UNL[O0]AD[I1]NG|D[O0]CK", re.I), "loading_bay", "Loading Bay"),
+    (re.compile(r"GARDEN|LAWN", re.I), "garden", "Garden"),
+    (re.compile(r"LANDSCAPE", re.I), "landscape", "Landscape"),
+    (re.compile(r"PARK[I1]NG", re.I), "parking_bay", "Parking Bay"),
+    (re.compile(r"DR[I1]VEWAY", re.I), "driveway", "Driveway"),
+    (re.compile(r"PLAZA", re.I), "plaza", "Entrance Plaza"),
+    (re.compile(r"WALKWAY|PATHWAY", re.I), "walkway", "Walkway"),
+    (re.compile(r"\bR[O0]AD\b", re.I), "road", "Road"),
+    (re.compile(r"PAVED|C[O0]URTYARD", re.I), "outdoor_paved", "Outdoor Paved"),
 ]
 
 DIM_STRIP_RE = re.compile(

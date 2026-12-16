@@ -5,7 +5,7 @@ import { getTileById } from '../../data/tileCatalog';
 import { buildRoomFloorGeometry, buildWallGeometry } from '../../engine/geometry/houseGeometryBuilder';
 import { getTileTextures } from '../../engine/materials/tileTextureEngine';
 import { useAppStore } from '../../store/useAppStore';
-import type { OpeningData, RoomData, StaircaseData, SurfaceAssignment, WallData } from '../../types';
+import { isOutdoorSiteCategory, type OpeningData, type RoomData, type StaircaseData, type SurfaceAssignment, type WallData } from '../../types';
 import { computePolygonBounds, computePolygonCentroid } from '../../utils/geometry2d';
 
 const ARCH_ROOM_COLORS: Record<string, string> = {
@@ -16,6 +16,22 @@ const ARCH_ROOM_COLORS: Record<string, string> = {
   bathroom: '#D2DCE0',
   hallway: '#EAE6DF',
   balcony: '#DFD2BF',
+  office: '#E2DFD7',
+  reception: '#E7E0D5',
+  cafeteria: '#E3D7C8',
+  lift_lobby: '#DCD9D2',
+  corridor: '#E6E3DC',
+  service_room: '#CFD3D6',
+  loading_bay: '#BFC4C8',
+  lift: '#8D949C',
+  garden: '#6E9A5C',
+  landscape: '#7AA366',
+  parking_bay: '#5C6168',
+  driveway: '#666B73',
+  plaza: '#CFC8BC',
+  walkway: '#D8D2C6',
+  road: '#4A4E54',
+  outdoor_paved: '#C9C2B6',
   other: '#DFDCD5',
 };
 
@@ -89,11 +105,11 @@ const RoomFloorMesh: React.FC<RoomFloorMeshProps> = ({
         receiveShadow
         onClick={handleClick}
       >
-        {architecturalView ? (
+        {architecturalView || (!assignment && (isOutdoorSiteCategory(room.category) || room.category === 'lift')) ? (
           <meshStandardMaterial
             color={isSelected ? '#D8C7AF' : ARCH_ROOM_COLORS[room.category] ?? '#E5E0D8'}
-            roughness={0.85}
-            metalness={0.02}
+            roughness={room.category === 'lift' ? 0.45 : 0.92}
+            metalness={room.category === 'lift' ? 0.35 : 0.02}
             side={THREE.DoubleSide}
             polygonOffset
             polygonOffsetFactor={-(index + 1)}
@@ -682,6 +698,34 @@ export const HouseScene: React.FC<HouseSceneProps> = ({ houseGroupRef }) => {
         {/* Staircases */}
         {(floorPlan.staircases ?? []).map((st) => (
           <StaircaseMesh key={st.id} stair={st} />
+        ))}
+
+        {/* Structural Columns */}
+        {(floorPlan.columns ?? []).map((col) => (
+          <mesh
+            key={col.id}
+            name={col.id}
+            position={[col.center[0], floorPlan.ceilingHeight / 2, col.center[1]]}
+            castShadow
+            receiveShadow
+          >
+            <boxGeometry args={[col.widthMeters, floorPlan.ceilingHeight, col.depthMeters]} />
+            <meshStandardMaterial color="#D6D3CC" roughness={0.8} metalness={0.05} />
+          </mesh>
+        ))}
+
+        {/* Lift Shafts / Cabins */}
+        {(floorPlan.lifts ?? []).map((lift) => (
+          <mesh
+            key={lift.id}
+            name={lift.id}
+            position={[lift.center[0], Math.min(2.4, floorPlan.ceilingHeight) / 2, lift.center[1]]}
+            castShadow
+            receiveShadow
+          >
+            <boxGeometry args={[Math.max(0.9, lift.widthMeters * 0.72), Math.min(2.4, floorPlan.ceilingHeight), Math.max(0.9, lift.lengthMeters * 0.72)]} />
+            <meshStandardMaterial color="#6D747C" roughness={0.45} metalness={0.35} />
+          </mesh>
         ))}
 
         {/* Optional Ceilings */}

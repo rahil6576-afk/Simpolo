@@ -2,6 +2,14 @@ export type Point2D = [number, number]; // [x, z] in meters
 
 export type ElementSource = 'auto' | 'manual' | 'edited';
 
+export type PlanCategory =
+  | 'residential'
+  | 'commercial'
+  | 'office'
+  | 'industrial'
+  | 'site_landscape'
+  | 'mixed_use';
+
 export type RoomCategory =
   | 'living'
   | 'bedroom'
@@ -11,9 +19,40 @@ export type RoomCategory =
   | 'hallway'
   | 'balcony'
   | 'staircase'
+  | 'office'
+  | 'reception'
+  | 'cafeteria'
+  | 'lift_lobby'
+  | 'corridor'
+  | 'service_room'
+  | 'loading_bay'
+  | 'lift'
+  | 'garden'
+  | 'landscape'
+  | 'parking_bay'
+  | 'driveway'
+  | 'plaza'
+  | 'walkway'
+  | 'road'
+  | 'outdoor_paved'
   | 'other';
 
-export type SpaceType = 'enclosed' | 'open';
+export const OUTDOOR_SITE_CATEGORIES: ReadonlySet<RoomCategory> = new Set<RoomCategory>([
+  'garden',
+  'landscape',
+  'parking_bay',
+  'driveway',
+  'plaza',
+  'walkway',
+  'road',
+  'outdoor_paved',
+]);
+
+export function isOutdoorSiteCategory(category: RoomCategory): boolean {
+  return OUTDOOR_SITE_CATEGORIES.has(category);
+}
+
+export type SpaceType = 'enclosed' | 'open' | 'outdoor_site' | 'circulation';
 
 export type ArchitecturalComponentType =
   | 'door'
@@ -165,16 +204,41 @@ export interface TopologyEdge {
   kind: 'door' | 'sliding_door' | 'open_passage' | 'staircase';
 }
 
+export interface LiftData {
+  id: string;
+  label: string;
+  polygon: Point2D[];
+  center: Point2D;
+  widthMeters: number;
+  lengthMeters: number;
+  associatedRoomIds: string[];
+  confidence: number;
+  source: ElementSource;
+}
+
+export interface ColumnData {
+  id: string;
+  center: Point2D;
+  widthMeters: number;
+  depthMeters: number;
+  shape: 'rectangular' | 'circular';
+  confidence: number;
+  source: ElementSource;
+}
+
 export interface FloorPlanModel {
   id: string;
   name: string;
   ceilingHeight: number;
   floors: number;
   unitSystem: 'meters' | 'feet';
+  planCategories?: PlanCategory[];
   rooms: RoomData[];
   walls: WallData[];
   openings: OpeningData[];
   staircases?: StaircaseData[];
+  lifts?: LiftData[];
+  columns?: ColumnData[];
   topologyEdges?: TopologyEdge[];
   wallGraph?: WallGraph;
   components?: ArchitecturalComponent[];

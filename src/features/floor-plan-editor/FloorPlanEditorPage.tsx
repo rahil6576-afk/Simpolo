@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  AppWindow,
   ArrowRight,
   Box,
   ChevronDown,
@@ -26,11 +25,12 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { StudioHeader } from '../../components/StudioHeader';
+import { PipelineDebugModal } from '../debug/PipelineDebugModal';
 import { validateFloorCoverage } from '../../engine/cv/floorCoverageValidation';
 import { getTileById } from '../../data/tileCatalog';
 import { getTileThumbnailDataUrl } from '../../engine/materials/tileTextureEngine';
 import { useAppStore } from '../../store/useAppStore';
-import type { OpeningKind, Point2D, RoomCategory, RoomData, StaircaseData, WallData } from '../../types';
+import { isOutdoorSiteCategory, type OpeningKind, type Point2D, type RoomCategory, type RoomData, type StaircaseData, type WallData } from '../../types';
 import { clientToWorldMeters } from '../../utils/coordinateTransform';
 import {
   computeInteriorLabelPoint,
@@ -105,6 +105,7 @@ export const FloorPlanEditorPage: React.FC<{
   const updateOpening = useAppStore((s) => s.updateOpening);
   const deleteOpening = useAppStore((s) => s.deleteOpening);
   const addStaircase = useAppStore((s) => s.addStaircase);
+  const updateStaircase = useAppStore((s) => s.updateStaircase);
   const deleteStaircase = useAppStore((s) => s.deleteStaircase);
   const mergeRooms = useAppStore((s) => s.mergeRooms);
   const splitRoom = useAppStore((s) => s.splitRoom);
@@ -116,6 +117,7 @@ export const FloorPlanEditorPage: React.FC<{
   const [selectedRoomId, setSelectedRoomId] = useState<string>(floorPlan.rooms[0]?.id ?? '');
   const [selectedWallId, setSelectedWallId] = useState<string>('');
   const [selectedOpeningId, setSelectedOpeningId] = useState<string>('');
+  const [selectedStairId, setSelectedStairId] = useState<string>('');
   const [mergeTargetId, setMergeTargetId] = useState<string>('');
   const [autoWallsForRoom, setAutoWallsForRoom] = useState<boolean>(true);
   const [wallTypeToAdd, setWallTypeToAdd] = useState<'exterior' | 'interior'>('interior');
@@ -151,6 +153,7 @@ export const FloorPlanEditorPage: React.FC<{
 
   // Modals
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [pipelineDebugOpen, setPipelineDebugOpen] = useState(false);
   const [diagTab, setDiagTab] = useState<'images' | 'vectors' | 'ocr'>('images');
   const [geoPreviewOpen, setGeoPreviewOpen] = useState(false);
   const previewGroupRef = useRef<import('three').Group | null>(null);
@@ -429,6 +432,7 @@ export const FloorPlanEditorPage: React.FC<{
   const selectedRoom = floorPlan.rooms.find((r) => r.id === selectedRoomId);
   const selectedWall = floorPlan.walls.find((w) => w.id === selectedWallId);
   const selectedOpening = floorPlan.openings.find((o) => o.id === selectedOpeningId);
+  const selectedStair = (floorPlan.staircases ?? []).find((st) => st.id === selectedStairId);
 
   // Sync dimension edit inputs when selected room changes
   useEffect(() => {
@@ -496,7 +500,18 @@ export const FloorPlanEditorPage: React.FC<{
     { id: 'add_wall', label: 'Add Wall', shortcut: 'W', icon: <Minus className="w-4 h-4" /> },
     { id: 'measure', label: 'Measure', shortcut: 'M', icon: <Ruler className="w-4 h-4" /> },
     { id: 'add_door', label: 'Place Door', shortcut: 'D', icon: <DoorOpen className="w-4 h-4" /> },
-    { id: 'add_window', label: 'Place Window', shortcut: 'N', icon: <AppWindow className="w-4 h-4" /> },
+    {
+      id: 'add_window',
+      label: 'Place Window',
+      shortcut: 'N',
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="3" y="4" width="18" height="16" rx="1" />
+          <line x1="12" y1="4" x2="12" y2="20" />
+          <line x1="3" y1="12" x2="21" y2="12" />
+        </svg>
+      ),
+    },
     { id: 'add_stair', label: 'Add Staircase', shortcut: 'S', icon: <Footprints className="w-4 h-4" /> },
     { id: 'erase', label: 'Erase', shortcut: 'E', icon: <Eraser className="w-4 h-4" /> },
   ];
@@ -508,6 +523,14 @@ export const FloorPlanEditorPage: React.FC<{
         saveStatus="Draft Verified"
         extraActions={
           <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setPipelineDebugOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E3E5E0] text-xs text-[#78827D] hover:text-[#202A2A] hover:bg-[#F4F3EE] transition-colors cursor-pointer"
+              title="4-Stage Pipeline Debugger (Original / Walls / Rooms / 3D)"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#202B30]" />
+              <span className="hidden lg:inline">Pipeline Debug</span>
+            </button>
             {cvDiagnostics && (
               <button
                 onClick={() => setDiagnosticsOpen(true)}
@@ -1023,13 +1046,23 @@ export const FloorPlanEditorPage: React.FC<{
                 const yPx = bSt.minY * PX_PER_METER;
                 const wPx = bSt.width * PX_PER_METER;
                 const hPx = bSt.length * PX_PER_METER;
+                const cxPx = xPx + wPx / 2;
+                const cyPx = yPx + hPx / 2;
+                const isStSelected = selectedStairId === st.id;
                 return (
                   <g
                     key={st.id}
+                    transform={`rotate(${st.directionDeg || 0}, ${cxPx}, ${cyPx})`}
                     onClick={(e) => {
+                      e.stopPropagation();
                       if (tool === 'erase') {
-                        e.stopPropagation();
                         deleteStaircase(st.id);
+                        if (selectedStairId === st.id) setSelectedStairId('');
+                      } else if (tool === 'select') {
+                        setSelectedStairId(st.id);
+                        setSelectedRoomId('');
+                        setSelectedWallId('');
+                        setSelectedOpeningId('');
                       }
                     }}
                     className="cursor-pointer"
@@ -1039,9 +1072,9 @@ export const FloorPlanEditorPage: React.FC<{
                       y={yPx}
                       width={wPx}
                       height={hPx}
-                      fill="rgba(214,155,69,0.14)"
-                      stroke="#D69B45"
-                      strokeWidth={1.5}
+                      fill={isStSelected ? 'rgba(57,120,213,0.18)' : 'rgba(214,155,69,0.14)'}
+                      stroke={isStSelected ? '#3978D5' : '#D69B45'}
+                      strokeWidth={isStSelected ? 2 : 1.5}
                     />
                     {Array.from({ length: Math.min(20, st.stepCount) }, (_, idx) => {
                       const ty = yPx + (idx / st.stepCount) * hPx;
@@ -1391,23 +1424,51 @@ export const FloorPlanEditorPage: React.FC<{
                           <label className="block text-[11px] text-[#78827D] mb-1">Category</label>
                           <select
                             value={selectedRoom.category}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextCat = e.target.value as RoomCategory;
                               updateRoom(selectedRoom.id, (r) => ({
                                 ...r,
-                                category: e.target.value as RoomCategory,
+                                category: nextCat,
+                                spaceType: isOutdoorSiteCategory(nextCat)
+                                  ? 'outdoor_site'
+                                  : r.spaceType === 'outdoor_site'
+                                    ? 'enclosed'
+                                    : r.spaceType,
                                 source: r.source === 'auto' ? 'edited' : r.source,
-                              }))
-                            }
+                              }));
+                            }}
                             className="w-full px-2 py-1.5 text-xs border border-[#E3E5E0] rounded-md bg-[#F4F3EE]"
                           >
-                            <option value="living">Drawing / Living</option>
-                            <option value="dining">Dining</option>
-                            <option value="kitchen">Kitchen</option>
-                            <option value="bedroom">Bedroom</option>
-                            <option value="bathroom">Toilet / Shower</option>
-                            <option value="hallway">Foyer / Vestibule</option>
-                            <option value="balcony">Balcony / Terrace</option>
-                            <option value="other">Wash / Store / Other</option>
+                            <optgroup label="Residential">
+                              <option value="living">Drawing / Living</option>
+                              <option value="dining">Dining</option>
+                              <option value="kitchen">Kitchen</option>
+                              <option value="bedroom">Bedroom</option>
+                              <option value="bathroom">Toilet / Shower</option>
+                              <option value="hallway">Foyer / Vestibule</option>
+                              <option value="balcony">Balcony / Terrace</option>
+                            </optgroup>
+                            <optgroup label="Commercial & Circulation">
+                              <option value="office">Office / Conference</option>
+                              <option value="reception">Reception</option>
+                              <option value="cafeteria">Cafeteria / Canteen</option>
+                              <option value="lift_lobby">Lift Lobby</option>
+                              <option value="corridor">Corridor</option>
+                              <option value="lift">Lift / Elevator Shaft</option>
+                              <option value="service_room">Service / Server Room</option>
+                              <option value="loading_bay">Loading / Unloading Bay</option>
+                            </optgroup>
+                            <optgroup label="Outdoor & Site">
+                              <option value="garden">Garden / Lawn</option>
+                              <option value="landscape">Landscape Area</option>
+                              <option value="parking_bay">Parking Bay</option>
+                              <option value="driveway">Driveway</option>
+                              <option value="plaza">Entrance Plaza</option>
+                              <option value="walkway">Pedestrian Walkway</option>
+                              <option value="road">Road</option>
+                              <option value="outdoor_paved">Outdoor Paved</option>
+                              <option value="other">Wash / Store / Other</option>
+                            </optgroup>
                           </select>
                         </div>
 
@@ -1686,6 +1747,65 @@ export const FloorPlanEditorPage: React.FC<{
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Delete Opening</span>
+                </button>
+              </div>
+            )}
+
+            {selectedStair && (
+              <div className="p-4 space-y-3 border-t border-[#E3E5E0]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#78827D]">
+                    Selected Staircase
+                  </span>
+                  <span className="text-xs font-mono-tech text-[#202A2A]">
+                    {selectedStair.directionDeg}° · {selectedStair.stepCount} steps
+                  </span>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[#78827D] mb-1">Rotate Staircase</label>
+                  <div className="grid grid-cols-3 gap-1.5 mb-2">
+                    {[-45, 45, 90].map((delta) => (
+                      <button
+                        key={delta}
+                        type="button"
+                        onClick={() =>
+                          updateStaircase(selectedStair.id, (st) => ({
+                            ...st,
+                            directionDeg: ((st.directionDeg + delta) % 360 + 360) % 360,
+                            source: 'edited',
+                          }))
+                        }
+                        className="px-2 py-1 text-xs rounded border border-[#E3E5E0] bg-[#F4F3EE] hover:bg-white cursor-pointer font-mono-tech"
+                      >
+                        {delta > 0 ? `+${delta}°` : `${delta}°`}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    max={359}
+                    step={15}
+                    value={selectedStair.directionDeg}
+                    onChange={(e) =>
+                      updateStaircase(selectedStair.id, (st) => ({
+                        ...st,
+                        directionDeg: ((Number(e.target.value) || 0) % 360 + 360) % 360,
+                        source: 'edited',
+                      }))
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs font-mono-tech border border-[#E3E5E0] rounded-md bg-[#F4F3EE]"
+                  />
+                </div>
+                <button
+                  onClick={() => {
+                    deleteStaircase(selectedStair.id);
+                    setSelectedStairId('');
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 py-1.5 text-xs text-[#D95C58] bg-[#D95C58]/8 hover:bg-[#D95C58]/15 rounded-md border border-[#D95C58]/25 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Staircase</span>
                 </button>
               </div>
             )}
@@ -2004,6 +2124,14 @@ export const FloorPlanEditorPage: React.FC<{
           </div>
         </div>
       )}
+
+      <PipelineDebugModal
+        open={pipelineDebugOpen}
+        onClose={() => setPipelineDebugOpen(false)}
+        floorPlan={floorPlan}
+        surfaceAssignments={surfaceAssignments}
+        cvDiagnostics={cvDiagnostics}
+      />
     </div>
   );
 };

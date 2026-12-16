@@ -158,6 +158,26 @@ export function pointInPolygon(px: number, py: number, poly: Point2D[]): boolean
 
 export function inferCategoryFromLabel(label: string, areaSqM: number, spaceType?: SpaceType): RoomCategory {
   const u = label.toUpperCase();
+  if (u.includes('LIFT LOBBY') || u.includes('ELEVATOR LOBBY')) return 'lift_lobby';
+  if (/\bLIFT\b|\bELEVATOR\b/.test(u)) return 'lift';
+  if (u.includes('RECEPTION') || u.includes('WAITING')) return 'reception';
+  if (u.includes('CAFETERIA') || u.includes('CANTEEN') || /\bCAFE\b/.test(u)) return 'cafeteria';
+  if (u.includes('OFFICE') || u.includes('CONFERENCE') || u.includes('MEETING') || u.includes('CABIN') || u.includes('WORKSTATION')) {
+    return 'office';
+  }
+  if (u.includes('CORRIDOR')) return 'corridor';
+  if (u.includes('METER') || u.includes('POWER') || u.includes('ELECTRIC') || u.includes('SERVICE') || u.includes('SERVER') || u.includes('AHU')) {
+    return 'service_room';
+  }
+  if (u.includes('LOADING') || u.includes('UNLOADING') || u.includes('DOCK')) return 'loading_bay';
+  if (u.includes('GARDEN') || u.includes('LAWN')) return 'garden';
+  if (u.includes('LANDSCAPE')) return 'landscape';
+  if (u.includes('PARKING')) return 'parking_bay';
+  if (u.includes('DRIVEWAY')) return 'driveway';
+  if (u.includes('PLAZA')) return 'plaza';
+  if (u.includes('WALKWAY') || u.includes('PATHWAY')) return 'walkway';
+  if (/\bROAD\b/.test(u)) return 'road';
+  if (u.includes('PAVED') || u.includes('COURTYARD')) return 'outdoor_paved';
   if (u.includes('BALCONY') || u.includes('TERRACE') || u.includes('SITOUT')) return 'balcony';
   if (u.includes('DRAWING') || u.includes('LIVING') || u.includes('HALL')) return 'living';
   if (u.includes('DINING')) return 'dining';
@@ -166,7 +186,7 @@ export function inferCategoryFromLabel(label: string, areaSqM: number, spaceType
   if (u.includes('TOILET') || u.includes('BATH') || u.includes('SHOWER') || u.includes('WC')) {
     return 'bathroom';
   }
-  if (u.includes('FOYER') || u.includes('VESTIBULE') || u.includes('PASSAGE') || u.includes('CORRIDOR')) {
+  if (u.includes('FOYER') || u.includes('VESTIBULE') || u.includes('PASSAGE')) {
     return 'hallway';
   }
   if (spaceType === 'open') return 'balcony';
@@ -204,13 +224,15 @@ export function reconstructRoomPolygons(options: {
     }
   }
 
-  // Bridge wider collinear openings (sliding balcony doors, archways, foyer entrances up to 150px)
+  // Bridge wider collinear openings ONLY along exterior perimeter walls (sliding balcony doors / facade openings)
+  // Do NOT bridge >85px gaps between interior half-walls or structural piers so open-plan halls stay unified.
   const hWalls = mergedWalls.filter((s) => s.orientation === 'h');
   const vWalls = mergedWalls.filter((s) => s.orientation === 'v');
   for (let i = 0; i < hWalls.length; i++) {
     for (let j = i + 1; j < hWalls.length; j++) {
       const a = hWalls[i];
       const b = hWalls[j];
+      if (!a.isExterior || !b.isExterior) continue;
       if (Math.abs(a.y1 - b.y1) > 12) continue;
       const gap = Math.max(b.x1 - a.x2, a.x1 - b.x2);
       if (gap > 85 && gap <= 240) {
@@ -224,6 +246,7 @@ export function reconstructRoomPolygons(options: {
     for (let j = i + 1; j < vWalls.length; j++) {
       const a = vWalls[i];
       const b = vWalls[j];
+      if (!a.isExterior || !b.isExterior) continue;
       if (Math.abs(a.x1 - b.x1) > 12) continue;
       const gap = Math.max(b.y1 - a.y2, a.y1 - b.y2);
       if (gap > 85 && gap <= 240) {
