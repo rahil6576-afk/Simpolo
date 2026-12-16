@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CheckCircle2, AlertTriangle, X, Layers } from 'lucide-react';
 import { buildRoomFloorGeometry } from '../../engine/geometry/houseGeometryBuilder';
 import { validateRoomSynchronization } from '../../engine/geometry/roomSyncValidation';
@@ -34,6 +34,9 @@ export const PipelineDebugModal: React.FC<PipelineDebugModalProps> = ({
   surfaceAssignments,
   cvDiagnostics,
 }) => {
+  const [showOriginalOverlay, setShowOriginalOverlay] = useState(true);
+  const [slabOnly, setSlabOnly] = useState(false);
+
   const bounds = useMemo(() => {
     let minX = Infinity;
     let minZ = Infinity;
@@ -102,6 +105,29 @@ export const PipelineDebugModal: React.FC<PipelineDebugModalProps> = ({
   if (!open) return null;
 
   const viewBox = `${bounds.minX} ${bounds.minZ} ${bounds.width} ${bounds.height}`;
+  const imageWorldWidth =
+    floorPlan.originalImageWidth && floorPlan.pixelsPerMeter
+      ? floorPlan.originalImageWidth / floorPlan.pixelsPerMeter
+      : null;
+  const imageWorldHeight =
+    floorPlan.originalImageHeight && floorPlan.pixelsPerMeter
+      ? floorPlan.originalImageHeight / floorPlan.pixelsPerMeter
+      : null;
+  const alignedImageUnderlay =
+    showOriginalOverlay &&
+    cvDiagnostics?.originalDataUrl &&
+    imageWorldWidth !== null &&
+    imageWorldHeight !== null ? (
+      <image
+        href={cvDiagnostics.originalDataUrl}
+        x={0}
+        y={0}
+        width={imageWorldWidth}
+        height={imageWorldHeight}
+        opacity={0.35}
+        preserveAspectRatio="none"
+      />
+    ) : null;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -124,13 +150,28 @@ export const PipelineDebugModal: React.FC<PipelineDebugModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-md hover:bg-black/5 text-[#78827D] hover:text-[#202A2A]"
-            aria-label="Close Pipeline Debugger"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {cvDiagnostics?.originalDataUrl && imageWorldWidth !== null && (
+              <button
+                type="button"
+                onClick={() => setShowOriginalOverlay((v) => !v)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                  showOriginalOverlay
+                    ? 'bg-[#202B30] text-white border-[#202B30]'
+                    : 'bg-white text-[#202A2A] border-[#E3E5E0] hover:bg-black/5'
+                }`}
+              >
+                {showOriginalOverlay ? 'Original Overlay: ON' : 'Original Overlay: OFF'}
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="p-1.5 rounded-md hover:bg-black/5 text-[#78827D] hover:text-[#202A2A]"
+              aria-label="Close Pipeline Debugger"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Validation Summary Strip */}
@@ -214,6 +255,7 @@ export const PipelineDebugModal: React.FC<PipelineDebugModalProps> = ({
             </div>
             <div className="h-64 bg-[#F4F3EE] p-2">
               <svg viewBox={viewBox} className="w-full h-full">
+                {alignedImageUnderlay}
                 {floorPlan.walls.map((w) => (
                   <line
                     key={w.id}
@@ -281,6 +323,7 @@ export const PipelineDebugModal: React.FC<PipelineDebugModalProps> = ({
             </div>
             <div className="h-64 bg-[#F4F3EE] p-2">
               <svg viewBox={viewBox} className="w-full h-full">
+                {alignedImageUnderlay}
                 {floorPlan.rooms.map((room, idx) => {
                   const color = PALETTE[idx % PALETTE.length];
                   const pts = room.polygon.map(([x, z]) => `${x},${z}`).join(' ');
@@ -324,55 +367,74 @@ export const PipelineDebugModal: React.FC<PipelineDebugModalProps> = ({
           <div className="bg-white border border-[#E3E5E0] rounded-lg overflow-hidden flex flex-col">
             <div className="px-3 py-2 border-b border-[#E3E5E0] flex items-center justify-between text-xs font-medium text-[#202A2A]">
               <span>D. Generated 3D Geometry (Top-Down)</span>
-              <span className="text-[11px] text-[#78827D]">
-                {geometryStats.validFloorMeshes} meshes · {geometryStats.totalTriangles} tris
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSlabOnly((v) => !v)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                    slabOnly
+                      ? 'bg-[#2C9B70] text-white border-[#2C9B70]'
+                      : 'bg-white text-[#202A2A] border-[#E3E5E0] hover:bg-black/5'
+                  }`}
+                >
+                  {slabOnly ? 'Slab Only: ON' : 'Slab Only'}
+                </button>
+                <span className="text-[11px] text-[#78827D]">
+                  {geometryStats.validFloorMeshes} meshes · {geometryStats.totalTriangles} tris
+                </span>
+              </div>
             </div>
             <div className="h-64 bg-[#EAE8E1] p-2">
               <svg viewBox={viewBox} className="w-full h-full">
+                {alignedImageUnderlay}
                 {floorPlan.rooms.map((room) => {
                   const pts = room.polygon.map(([x, z]) => `${x},${z}`).join(' ');
                   const isOutdoor = isOutdoorSiteCategory(room.category);
                   const fill =
-                    room.category === 'garden' || room.category === 'landscape'
-                      ? '#7AA366'
-                      : room.category === 'road' || room.category === 'parking_bay'
-                        ? '#5C6168'
-                        : isOutdoor
-                          ? '#CFC8BC'
-                          : '#DFD7C8';
+                    slabOnly && room.spaceType === 'open'
+                      ? '#3B82F6'
+                      : room.category === 'garden' || room.category === 'landscape'
+                        ? '#7AA366'
+                        : room.category === 'road' || room.category === 'parking_bay'
+                          ? '#5C6168'
+                          : isOutdoor
+                            ? '#CFC8BC'
+                            : '#DFD7C8';
                   return (
                     <polygon
                       key={`3d_${room.id}`}
                       points={pts}
                       fill={fill}
-                      stroke="#9CA3AF"
-                      strokeWidth={0.03}
+                      fillOpacity={slabOnly ? 0.65 : 1}
+                      stroke={slabOnly && room.spaceType === 'open' ? '#1D4ED8' : '#9CA3AF'}
+                      strokeWidth={slabOnly ? 0.05 : 0.03}
                     />
                   );
                 })}
-                {floorPlan.walls.map((w) => (
-                  <line
-                    key={`3d_${w.id}`}
-                    x1={w.start[0]}
-                    y1={w.start[1]}
-                    x2={w.end[0]}
-                    y2={w.end[1]}
-                    stroke="#FFFFFF"
-                    strokeWidth={Math.max(0.1, w.thickness)}
-                    strokeLinecap="square"
-                  />
-                ))}
-                {(floorPlan.lifts ?? []).map((lift) => (
-                  <rect
-                    key={`3d_${lift.id}`}
-                    x={lift.center[0] - lift.widthMeters * 0.35}
-                    y={lift.center[1] - lift.lengthMeters * 0.35}
-                    width={lift.widthMeters * 0.7}
-                    height={lift.lengthMeters * 0.7}
-                    fill="#6D747C"
-                  />
-                ))}
+                {!slabOnly &&
+                  floorPlan.walls.map((w) => (
+                    <line
+                      key={`3d_${w.id}`}
+                      x1={w.start[0]}
+                      y1={w.start[1]}
+                      x2={w.end[0]}
+                      y2={w.end[1]}
+                      stroke="#FFFFFF"
+                      strokeWidth={Math.max(0.1, w.thickness)}
+                      strokeLinecap="square"
+                    />
+                  ))}
+                {!slabOnly &&
+                  (floorPlan.lifts ?? []).map((lift) => (
+                    <rect
+                      key={`3d_${lift.id}`}
+                      x={lift.center[0] - lift.widthMeters * 0.35}
+                      y={lift.center[1] - lift.lengthMeters * 0.35}
+                      width={lift.widthMeters * 0.7}
+                      height={lift.lengthMeters * 0.7}
+                      fill="#6D747C"
+                    />
+                  ))}
               </svg>
             </div>
           </div>

@@ -1,9 +1,10 @@
-import React, { Suspense, useRef, useState } from 'react';
+import React, { Suspense, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas } from '@react-three/fiber';
 import { ContactShadows, Environment } from '@react-three/drei';
 import {
   Box,
+  Camera,
   ChevronLeft,
   ChevronRight,
   Compass,
@@ -21,6 +22,7 @@ import {
 import { getTileById } from '../../data/tileCatalog';
 import { useAppStore } from '../../store/useAppStore';
 import type { CameraMode } from '../../types';
+import { computePolygonBounds, getFloorPlanCenter } from '../../utils/geometry2d';
 import { getDisplayRoomName } from '../../utils/roomNaming';
 import { CameraController } from './CameraController';
 import { HouseScene } from './HouseScene';
@@ -59,8 +61,36 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
   const hiddenWallIds = useAppStore((s) => s.hiddenWallIds);
   const resetHiddenWalls = useAppStore((s) => s.resetHiddenWalls);
 
+  const { sceneCenter, sceneSpan } = useMemo(() => {
+    const pts = [
+      ...floorPlan.rooms.flatMap((r) => r.polygon),
+      ...floorPlan.walls.flatMap((w) => [w.start, w.end]),
+    ];
+    const bounds = computePolygonBounds(pts);
+    return {
+      sceneCenter: getFloorPlanCenter(floorPlan.rooms, floorPlan.walls),
+      sceneSpan: Math.max(12, bounds.width, bounds.length),
+    };
+  }, [floorPlan.rooms, floorPlan.walls]);
+  const shadowHalf = Math.max(18, sceneSpan * 0.85);
+
   const mobileMoveRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const [joyOffset, setJoyOffset] = useState({ x: 0, y: 0 });
+
+  const handleCaptureImage = (format: 'png' | 'jpeg' = 'png') => {
+    const canvasEl = viewportRef.current?.querySelector('canvas');
+    if (!canvasEl) return;
+    const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+    const dataUrl = canvasEl.toDataURL(mime, 0.95);
+    const link = document.createElement('a');
+    const safeName = (floorPlan.name || '3d-plan').replace(/[^\w\-]+/g, '_');
+    link.href = dataUrl;
+    link.download = `${safeName}-3d.${format === 'jpeg' ? 'jpg' : 'png'}`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
 
   const handleJoystickPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.buttons !== 1 && e.pointerType === 'mouse') return;
@@ -85,40 +115,40 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
   };
 
   return (
-    <div className="relative w-full h-full bg-[#F4F3EE] overflow-hidden select-none">
+    <div ref={viewportRef} className="relative w-full h-full bg-[#F4F3EE] overflow-hidden select-none">
       <Canvas
         shadows
         dpr={[1, 2]}
-        camera={{ position: [15.5, 11.5, 16], fov: 42, near: 0.1, far: 120 }}
+        camera={{ position: [15.5, 11.5, 16], fov: 42, near: 0.1, far: 600 }}
         gl={{ antialias: true, preserveDrawingBuffer: true }}
       >
         <color attach="background" args={['#F4F3EE']} />
-        <fog attach="fog" args={['#F4F3EE', 32, 72]} />
+        <fog attach="fog" args={['#F4F3EE', 140, 480]} />
 
         {/* Architectural Studio Lighting */}
         <ambientLight intensity={0.55} />
         <hemisphereLight args={['#FFFDF9', '#D6CFC2', 0.45]} />
         <directionalLight
-          position={[14, 22, 12]}
+          position={[sceneCenter[0] + shadowHalf * 0.7, Math.max(22, sceneSpan * 0.9), sceneCenter[1] + shadowHalf * 0.6]}
           intensity={1.35}
           castShadow
           shadow-mapSize-width={2048}
           shadow-mapSize-height={2048}
-          shadow-camera-left={-14}
-          shadow-camera-right={14}
-          shadow-camera-top={14}
-          shadow-camera-bottom={-14}
+          shadow-camera-left={-shadowHalf}
+          shadow-camera-right={shadowHalf}
+          shadow-camera-top={shadowHalf}
+          shadow-camera-bottom={-shadowHalf}
           shadow-bias={-0.0004}
         />
-        <directionalLight position={[-10, 12, -8]} intensity={0.35} color="#E8EEF5" />
+        <directionalLight position={[sceneCenter[0] - 15, 16, sceneCenter[1] - 15]} intensity={0.35} color="#E8EEF5" />
 
         <Suspense fallback={null}>
           <Environment preset="apartment" environmentIntensity={0.35} />
           <HouseScene houseGroupRef={houseGroupRef} />
           <ContactShadows
-            position={[5.4, 0.002, 4.5]}
-            opacity={0.28}
-            scale={26}
+            position={[sceneCenter[0], 0.002, sceneCenter[1]]}
+            opacity={0.22}
+            scale={Math.max(30, sceneSpan * 1.6)}
             blur={2.2}
             far={4}
           />
@@ -179,6 +209,21 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
 
       {/* Top-Right Visibility Controls */}
       <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
+        <button
+          onClick={() => handleCaptureImage('png')}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[#E6E0D6] bg-white/90 text-[#1F1E1C] backdrop-blur-md hover:bg-white transition-colors cursor-pointer"
+          title="Download 3D Plan Screenshot (PNG)"
+        >
+          <Camera className="w-3.5 h-3.5 text-[#2C9B70]" />
+          <span className="hidden sm:inline">Screenshot</span>
+        </button>
+        <button
+          onClick={() => handleCaptureImage('jpeg')}
+          className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border border-[#E6E0D6] bg-white/90 text-[#1F1E1C] backdrop-blur-md hover:bg-white transition-colors cursor-pointer"
+          title="Download 3D Plan Image (JPG)"
+        >
+          <span>JPG</span>
+        </button>
         <button
           onClick={() => setArchitecturalView(!architecturalView)}
           className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border backdrop-blur-md transition-colors cursor-pointer ${

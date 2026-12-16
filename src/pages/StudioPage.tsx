@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Calculator, Check, Columns2, Download, Eye, EyeOff, GitCompare, Home, Layers, Pencil, Save, X } from 'lucide-react';
+import { Calculator, Camera, Check, Columns2, Download, ExternalLink, Eye, EyeOff, GitCompare, Home, Layers, Pencil, RotateCcw, Save, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { StudioHeader } from '../components/StudioHeader';
 import { PipelineDebugModal } from '../features/debug/PipelineDebugModal';
 import { getTileById } from '../data/tileCatalog';
@@ -9,7 +9,7 @@ import { CalculatorModal } from '../features/price-calculator/CalculatorModal';
 import { StudioViewport } from '../features/three-d-viewer/StudioViewport';
 import { CompareDesignsModal } from '../features/tile-editor/CompareDesignsModal';
 import { TileSidebar } from '../features/tile-editor/TileSidebar';
-import { useAppStore } from '../store/useAppStore';
+import { STUDIO_TAB_SNAPSHOT_KEY, useAppStore } from '../store/useAppStore';
 import { computeInteriorLabelPoint, computePolygonBounds } from '../utils/geometry2d';
 import { getDisplayRoomName } from '../utils/roomNaming';
 import { formatArea } from '../utils/units';
@@ -29,6 +29,7 @@ export const StudioPage: React.FC = () => {
   const toggleHideWall = useAppStore((s) => s.toggleHideWall);
   const updateRoom = useAppStore((s) => s.updateRoom);
   const saveCurrentDesign = useAppStore((s) => s.saveCurrentDesign);
+  const isDemoMode = useAppStore((s) => s.isDemoMode);
 
   const houseGroupRef = useRef<THREE.Group | null>(null);
   const [calcOpen, setCalcOpen] = useState(false);
@@ -42,6 +43,9 @@ export const StudioPage: React.FC = () => {
   const [editingRoomName, setEditingRoomName] = useState('');
   const [saveToast, setSaveToast] = useState(false);
   const [splitCompare2D, setSplitCompare2D] = useState(false);
+  const [bpZoom, setBpZoom] = useState(1);
+  const [bpPan, setBpPan] = useState({ x: 0, y: 0 });
+  const bpDragRef = useRef<{ dragging: boolean; x: number; y: number }>({ dragging: false, x: 0, y: 0 });
 
   const selectedRoom = floorPlan.rooms.find((r) => r.id === selectedRoomId) ?? floorPlan.rooms[0];
   const currentAssignment = surfaceAssignments[selectedSurfaceId];
@@ -68,6 +72,38 @@ export const StudioPage: React.FC = () => {
     } finally {
       setExporting(false);
     }
+  };
+
+  const handleOpenStudioNewTab = () => {
+    try {
+      localStorage.setItem(
+        STUDIO_TAB_SNAPSHOT_KEY,
+        JSON.stringify({
+          floorPlan,
+          surfaceAssignments,
+          selectedRoomId: selectedRoom?.id ?? floorPlan.rooms[0]?.id ?? '',
+          selectedSurfaceId,
+          isDemoMode,
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+    const url = `${window.location.origin}${window.location.pathname}?studioTab=1`;
+    window.open(url, '_blank', 'noopener');
+  };
+
+  const handleDownload3DImage = () => {
+    const canvasEl = document.querySelector('canvas');
+    if (!canvasEl) return;
+    const dataUrl = canvasEl.toDataURL('image/png', 0.95);
+    const link = document.createElement('a');
+    const safeName = (floorPlan.name || '3d-plan').replace(/[^\w\-]+/g, '_');
+    link.href = dataUrl;
+    link.download = `${safeName}-3d.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   const roomWalls =
@@ -97,6 +133,15 @@ export const StudioPage: React.FC = () => {
             >
               <GitCompare className="w-3.5 h-3.5 text-[#3978D5]" />
               <span className="hidden md:inline">Compare</span>
+            </button>
+
+            <button
+              onClick={handleOpenStudioNewTab}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#3978D5]/40 bg-[#3978D5]/8 text-[#3978D5] text-xs font-medium hover:bg-[#3978D5]/15 cursor-pointer whitespace-nowrap"
+              title="Open this complete 3D Studio setup in a new browser tab"
+            >
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">New Tab</span>
             </button>
 
             <button
@@ -131,14 +176,24 @@ export const StudioPage: React.FC = () => {
           </div>
         }
         primaryAction={
-          <button
-            onClick={handleExportGLB}
-            disabled={exporting}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#202B30] text-white text-xs font-medium hover:bg-[#2C3A40] cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{exporting ? 'Exporting...' : 'Export GLB'}</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={handleDownload3DImage}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E3E5E0] bg-white text-[#202A2A] text-xs font-medium hover:bg-[#F4F3EE] cursor-pointer"
+              title="Download 3D Plan as PNG Image"
+            >
+              <Camera className="w-3.5 h-3.5 text-[#2C9B70]" />
+              <span className="hidden sm:inline">Save Image</span>
+            </button>
+            <button
+              onClick={handleExportGLB}
+              disabled={exporting}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#202B30] text-white text-xs font-medium hover:bg-[#2C3A40] cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{exporting ? 'Exporting...' : 'Export GLB'}</span>
+            </button>
+          </div>
         }
       />
 
@@ -318,9 +373,57 @@ export const StudioPage: React.FC = () => {
             <div className="w-1/2 h-full border-r border-[#E3E5E0] bg-[#F4F3EE] p-3 flex flex-col overflow-hidden">
               <div className="text-[11px] font-medium text-[#202A2A] mb-2 flex items-center justify-between">
                 <span>2D Blueprint & Reconstructed Polygons</span>
-                <span className="text-[#78827D] font-normal">Synchronized</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => setBpZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                    className="p-1 rounded border border-[#E3E5E0] bg-white hover:bg-[#FAF8F4] cursor-pointer"
+                    title="Zoom Out 2D Blueprint"
+                  >
+                    <ZoomOut className="w-3 h-3" />
+                  </button>
+                  <span className="text-[10px] font-mono-tech text-[#78827D] w-10 text-center">
+                    {Math.round(bpZoom * 100)}%
+                  </span>
+                  <button
+                    onClick={() => setBpZoom((z) => Math.min(5, Number((z + 0.25).toFixed(2))))}
+                    className="p-1 rounded border border-[#E3E5E0] bg-white hover:bg-[#FAF8F4] cursor-pointer"
+                    title="Zoom In 2D Blueprint"
+                  >
+                    <ZoomIn className="w-3 h-3" />
+                  </button>
+                  <button
+                    onClick={() => {
+                      setBpZoom(1);
+                      setBpPan({ x: 0, y: 0 });
+                    }}
+                    className="p-1 rounded border border-[#E3E5E0] bg-white hover:bg-[#FAF8F4] cursor-pointer"
+                    title="Reset 2D View"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
-              <div className="flex-1 bg-white rounded-xl border border-[#E3E5E0] p-2 flex items-center justify-center overflow-auto">
+              <div
+                onWheel={(e) => {
+                  e.preventDefault();
+                  const delta = e.deltaY < 0 ? 0.15 : -0.15;
+                  setBpZoom((z) => Math.max(0.5, Math.min(5, Number((z + delta).toFixed(2)))));
+                }}
+                onPointerDown={(e) => {
+                  bpDragRef.current = { dragging: true, x: e.clientX - bpPan.x, y: e.clientY - bpPan.y };
+                }}
+                onPointerMove={(e) => {
+                  if (!bpDragRef.current.dragging) return;
+                  setBpPan({ x: e.clientX - bpDragRef.current.x, y: e.clientY - bpDragRef.current.y });
+                }}
+                onPointerUp={() => {
+                  bpDragRef.current.dragging = false;
+                }}
+                onPointerLeave={() => {
+                  bpDragRef.current.dragging = false;
+                }}
+                className="flex-1 bg-white rounded-xl border border-[#E3E5E0] p-2 flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing select-none"
+              >
                 {(() => {
                   const ppm = 40;
                   let wM = 14;
@@ -338,7 +441,14 @@ export const StudioPage: React.FC = () => {
                     hM = Math.max(10, Math.ceil(b.maxY + 2));
                   }
                   return (
-                    <svg viewBox={`0 0 ${wM * ppm} ${hM * ppm}`} className="w-full h-full max-h-full">
+                    <svg
+                      viewBox={`0 0 ${wM * ppm} ${hM * ppm}`}
+                      className="w-full h-full max-h-full transition-transform duration-75"
+                      style={{
+                        transform: `translate(${bpPan.x}px, ${bpPan.y}px) scale(${bpZoom})`,
+                        transformOrigin: 'center center',
+                      }}
+                    >
                       {uploadedFile && (
                         <image
                           href={uploadedFile.dataUrl}

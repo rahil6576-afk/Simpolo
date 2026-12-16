@@ -54,29 +54,80 @@ export function buildWallGeometry(
 
   const halfThick = wall.thickness * 0.5;
   const shape = new THREE.Shape();
+
+  interface Span {
+    x0: number;
+    x1: number;
+    y0: number;
+    y1: number;
+  }
+
+  const floorNotches: Span[] = [];
+  const windowHoles: Span[] = [];
+
+  for (const op of openings) {
+    const halfW = op.width / 2;
+    const x0 = Math.max(0.02, op.offsetMeters - halfW);
+    const x1 = Math.min(length - 0.02, op.offsetMeters + halfW);
+    const y0 = Math.max(0, op.sillHeight);
+    const y1 = Math.min(wall.height - 0.05, op.sillHeight + op.height);
+
+    if (x1 - x0 <= 0.1 || y1 - y0 <= 0.1) continue;
+    if (y0 <= 0.02) {
+      floorNotches.push({ x0, x1, y0: 0, y1 });
+    } else {
+      windowHoles.push({ x0, x1, y0: Math.max(0.04, y0), y1 });
+    }
+  }
+
+  // Merge overlapping floor-level door notches so the outer wall contour never self-intersects
+  floorNotches.sort((a, b) => a.x0 - b.x0);
+  const mergedNotches: Span[] = [];
+  for (const n of floorNotches) {
+    const prev = mergedNotches[mergedNotches.length - 1];
+    if (prev && n.x0 <= prev.x1 + 0.02) {
+      prev.x1 = Math.max(prev.x1, n.x1);
+      prev.y1 = Math.max(prev.y1, n.y1);
+    } else {
+      mergedNotches.push({ ...n });
+    }
+  }
+
   // Extend start & end by half wall thickness so L-corners & T-junctions meet flush without corner notches
   shape.moveTo(-halfThick, 0);
+  for (const n of mergedNotches) {
+    shape.lineTo(n.x0, 0);
+    shape.lineTo(n.x0, n.y1);
+    shape.lineTo(n.x1, n.y1);
+    shape.lineTo(n.x1, 0);
+  }
   shape.lineTo(length + halfThick, 0);
   shape.lineTo(length + halfThick, wall.height);
   shape.lineTo(-halfThick, wall.height);
   shape.closePath();
 
-  for (const op of openings) {
-    const halfW = op.width / 2;
-    const x0 = Math.max(0.04, op.offsetMeters - halfW);
-    const x1 = Math.min(length - 0.04, op.offsetMeters + halfW);
-    const y0 = Math.max(0, op.sillHeight);
-    const y1 = Math.min(wall.height - 0.05, op.sillHeight + op.height);
-
-    if (x1 - x0 > 0.1 && y1 - y0 > 0.1) {
-      const hole = new THREE.Path();
-      hole.moveTo(x0, y0);
-      hole.lineTo(x1, y0);
-      hole.lineTo(x1, y1);
-      hole.lineTo(x0, y1);
-      hole.closePath();
-      shape.holes.push(hole);
+  // Merge overlapping window holes so ExtrudeGeometry / Earcut never sees intersecting holes
+  windowHoles.sort((a, b) => a.x0 - b.x0);
+  const mergedHoles: Span[] = [];
+  for (const h of windowHoles) {
+    const prev = mergedHoles[mergedHoles.length - 1];
+    if (prev && h.x0 <= prev.x1 + 0.02) {
+      prev.x1 = Math.max(prev.x1, h.x1);
+      prev.y0 = Math.min(prev.y0, h.y0);
+      prev.y1 = Math.max(prev.y1, h.y1);
+    } else {
+      mergedHoles.push({ ...h });
     }
+  }
+
+  for (const h of mergedHoles) {
+    const hole = new THREE.Path();
+    hole.moveTo(h.x0, h.y0);
+    hole.lineTo(h.x1, h.y0);
+    hole.lineTo(h.x1, h.y1);
+    hole.lineTo(h.x0, h.y1);
+    hole.closePath();
+    shape.holes.push(hole);
   }
 
   const extrudeGeom = new THREE.ExtrudeGeometry(shape, {
@@ -121,4 +172,141 @@ export function buildWallGeometry(
 
   nonIndexed.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   return { geometry: nonIndexed, length, angleRad };
+}
+
+/**
+ * Prevents perpendicular walls from poking through door/window openings and
+ * ensures overlapping parallel walls inherit matching cutouts so no solid wall
+ * ever blocks a door frame in 3D.
+ */
+export function resolveWallOpeningIntersections(
+  walls: WallData[],
+  openings: OpeningData[]
+): { walls: WallData[]; openingsByWall: Map<string, OpeningData[]> } {
+  const openingsByWall = new Map<string, OpeningData[]>();
+  for (const w of walls) {
+    openingsByWall.set(w.id, []);
+  }
+  const wallById = new Map(walls.map((w) => [w.id, w]));
+  for (const op of openings) {
+    const list = openingsByWall.get(op.wallId);
+    if (list) list.push(op);
+  }
+
+  let resolvedWalls = walls.map((w) => ({ ...w, start: [...w.start] as Point2D, end: [...w.end] as Point2D }));
+
+  for (const op of openings) {
+    const host = wallById.get(op.wallId);
+    if (!host) continue;
+
+    const hdx = host.end[0] - host.start[0];
+    const hdz = host.end[1] - host.start[1];
+    const hLen = Math.hypot(hdx, hdz);
+    if (hLen < 0.05) continue;
+
+    const tx = hdx / hLen;
+    const tz = hdz / hLen;
+    const nx = -tz;
+    const nz = tx;
+    const opCx = host.start[0] + tx * op.offsetMeters;
+    const opCz = host.start[1] + tz * op.offsetMeters;
+    const halfW = op.width * 0.5;
+    const clearanceN = host.thickness * 0.5 + 0.04;
+
+    const nextWalls: WallData[] = [];
+    for (const w of resolvedWalls) {
+      if (w.id === host.id || w.isRailing) {
+        nextWalls.push(w);
+        continue;
+      }
+
+      const wdx = w.end[0] - w.start[0];
+      const wdz = w.end[1] - w.start[1];
+      const wLen = Math.hypot(wdx, wdz);
+      if (wLen < 0.05) continue;
+
+      const wx = wdx / wLen;
+      const wz = wdz / wLen;
+      const parallelDot = Math.abs(wx * tx + wz * tz);
+
+      // Project w.start and w.end into host opening local coordinates (u along host, v normal to host)
+      const u0 = (w.start[0] - opCx) * tx + (w.start[1] - opCz) * tz;
+      const v0 = (w.start[0] - opCx) * nx + (w.start[1] - opCz) * nz;
+      const u1 = (w.end[0] - opCx) * tx + (w.end[1] - opCz) * tz;
+      const v1 = (w.end[0] - opCx) * nx + (w.end[1] - opCz) * nz;
+
+      if (parallelDot > 0.94) {
+        // Nearly parallel overlapping wall: if collinear within wall thickness, mirror the cutout
+        const avgV = (Math.abs(v0) + Math.abs(v1)) * 0.5;
+        if (avgV <= (host.thickness + w.thickness) * 0.5 + 0.05) {
+          const opCenterProj = ((opCx - w.start[0]) * wx + (opCz - w.start[1]) * wz);
+          if (opCenterProj + halfW > 0.05 && opCenterProj - halfW < wLen - 0.05) {
+            const list = openingsByWall.get(w.id) ?? [];
+            list.push({ ...op, id: `${op.id}_dup_${w.id}`, wallId: w.id, offsetMeters: opCenterProj });
+            openingsByWall.set(w.id, list);
+          }
+        }
+        nextWalls.push(w);
+        continue;
+      }
+
+      // Non-parallel wall: check if segment intersects the opening clearance rectangle
+      // Quick bounding reject along u
+      if (Math.max(u0, u1) < -halfW + 0.03 || Math.min(u0, u1) > halfW - 0.03) {
+        nextWalls.push(w);
+        continue;
+      }
+      if (Math.max(v0, v1) < -clearanceN || Math.min(v0, v1) > clearanceN) {
+        nextWalls.push(w);
+        continue;
+      }
+
+      // Check if an endpoint sits inside the opening or the segment crosses v=0 inside (-halfW, +halfW)
+      const startInside = Math.abs(u0) < halfW - 0.02 && Math.abs(v0) < clearanceN;
+      const endInside = Math.abs(u1) < halfW - 0.02 && Math.abs(v1) < clearanceN;
+      const crossesHost = (v0 <= -clearanceN && v1 >= clearanceN) || (v1 <= -clearanceN && v0 >= clearanceN);
+
+      if (!startInside && !endInside && !crossesHost) {
+        nextWalls.push(w);
+        continue;
+      }
+
+      const dv = v1 - v0;
+      if (Math.abs(dv) < 1e-4) {
+        nextWalls.push(w);
+        continue;
+      }
+
+      const tNeg = (-clearanceN - v0) / dv;
+      const tPos = (clearanceN - v0) / dv;
+      const tEnter = Math.max(0, Math.min(tNeg, tPos));
+      const tExit = Math.min(1, Math.max(tNeg, tPos));
+
+      const uAtMid = u0 + (u1 - u0) * ((tEnter + tExit) * 0.5);
+      if (Math.abs(uAtMid) >= halfW - 0.02) {
+        nextWalls.push(w);
+        continue;
+      }
+
+      // Trim or split w outside [tEnter, tExit]
+      if (tEnter > 0.03) {
+        const segEnd: Point2D = [w.start[0] + wdx * tEnter, w.start[1] + wdz * tEnter];
+        if (Math.hypot(segEnd[0] - w.start[0], segEnd[1] - w.start[1]) >= 0.08) {
+          nextWalls.push({ ...w, id: `${w.id}_a`, end: segEnd });
+          openingsByWall.set(`${w.id}_a`, openingsByWall.get(w.id) ?? []);
+        }
+      }
+      if (tExit < 0.97) {
+        const segStart: Point2D = [w.start[0] + wdx * tExit, w.start[1] + wdz * tExit];
+        if (Math.hypot(w.end[0] - segStart[0], w.end[1] - segStart[1]) >= 0.08) {
+          const splitId = tEnter > 0.03 ? `${w.id}_b` : w.id;
+          nextWalls.push({ ...w, id: splitId, start: segStart });
+          openingsByWall.set(splitId, openingsByWall.get(w.id) ?? []);
+        }
+      }
+    }
+    resolvedWalls = nextWalls;
+  }
+
+  return { walls: resolvedWalls, openingsByWall };
 }

@@ -2,11 +2,15 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import { getTileById } from '../../data/tileCatalog';
-import { buildRoomFloorGeometry, buildWallGeometry } from '../../engine/geometry/houseGeometryBuilder';
+import {
+  buildRoomFloorGeometry,
+  buildWallGeometry,
+  resolveWallOpeningIntersections,
+} from '../../engine/geometry/houseGeometryBuilder';
 import { getTileTextures } from '../../engine/materials/tileTextureEngine';
 import { useAppStore } from '../../store/useAppStore';
 import { isOutdoorSiteCategory, type OpeningData, type RoomData, type StaircaseData, type SurfaceAssignment, type WallData } from '../../types';
-import { computePolygonBounds, computePolygonCentroid } from '../../utils/geometry2d';
+import { computePolygonBounds, computePolygonCentroid, getFloorPlanCenter } from '../../utils/geometry2d';
 
 const ARCH_ROOM_COLORS: Record<string, string> = {
   living: '#E7E0D3',
@@ -571,12 +575,15 @@ const StaircaseMesh: React.FC<{ stair: StaircaseData }> = ({ stair }) => {
   const steps = Math.max(4, stair.stepCount);
   const stepDepth = b.length / steps;
   const riser = stair.totalRise / steps;
+  const cx = b.minX + b.width / 2;
+  const cz = b.minY + b.length / 2;
+  const rotRad = -((stair.directionDeg || 0) * Math.PI) / 180;
 
   return (
-    <group name={`staircase_${stair.id}`} position={[b.minX + b.width / 2, 0, b.minY]}>
+    <group name={`staircase_${stair.id}`} position={[cx, 0, cz]} rotation={[0, rotRad, 0]}>
       {Array.from({ length: steps }, (_, i) => {
         const y = (i + 0.5) * riser;
-        const z = (i + 0.5) * stepDepth;
+        const z = -b.length / 2 + (i + 0.5) * stepDepth;
         return (
           <mesh key={i} position={[0, y / 2, z]} castShadow receiveShadow>
             <boxGeometry args={[Math.max(0.6, b.width - 0.06), y, stepDepth * 0.98]} />
@@ -585,11 +592,11 @@ const StaircaseMesh: React.FC<{ stair: StaircaseData }> = ({ stair }) => {
         );
       })}
       {/* Left & Right Stringers */}
-      <mesh position={[-b.width / 2 + 0.03, stair.totalRise / 2, b.length / 2]} castShadow>
+      <mesh position={[-b.width / 2 + 0.03, stair.totalRise / 2, 0]} castShadow>
         <boxGeometry args={[0.05, stair.totalRise * 0.15, b.length]} />
         <meshStandardMaterial color="#3A3835" roughness={0.5} />
       </mesh>
-      <mesh position={[b.width / 2 - 0.03, stair.totalRise / 2, b.length / 2]} castShadow>
+      <mesh position={[b.width / 2 - 0.03, stair.totalRise / 2, 0]} castShadow>
         <boxGeometry args={[0.05, stair.totalRise * 0.15, b.length]} />
         <meshStandardMaterial color="#3A3835" roughness={0.5} />
       </mesh>
@@ -626,6 +633,29 @@ export const HouseScene: React.FC<HouseSceneProps> = ({ houseGroupRef }) => {
     }));
   }, [floorPlan.rooms]);
 
+  const visibleWalls = useMemo(
+    () =>
+      floorPlan.walls.filter((w) => {
+        if (hiddenWallIds.includes(w.id)) return false;
+        if (wallFilterMode === 'hide_exterior' && w.type === 'exterior') return false;
+        if (
+          wallFilterMode === 'selected_room' &&
+          selectedRoom &&
+          selectedRoom.wallIds.length > 0 &&
+          !selectedRoom.wallIds.includes(w.id)
+        ) {
+          return false;
+        }
+        return true;
+      }),
+    [floorPlan.walls, hiddenWallIds, wallFilterMode, selectedRoom]
+  );
+
+  const { walls: resolvedWalls, openingsByWall } = useMemo(
+    () => resolveWallOpeningIntersections(visibleWalls, floorPlan.openings),
+    [visibleWalls, floorPlan.openings]
+  );
+
   useEffect(() => {
     return () => {
       ceilingGeometries.forEach((c) => c.geom.dispose());
@@ -633,6 +663,21 @@ export const HouseScene: React.FC<HouseSceneProps> = ({ houseGroupRef }) => {
   }, [ceilingGeometries]);
 
   const groundRef = useRef<THREE.Mesh>(null);
+  const { groundCenter, groundSize, gridSize } = useMemo(() => {
+    const pts = [
+      ...floorPlan.rooms.flatMap((r) => r.polygon),
+      ...floorPlan.walls.flatMap((w) => [w.start, w.end]),
+    ];
+    const bounds = computePolygonBounds(pts);
+    const span = Math.max(12, bounds.width, bounds.length);
+    const [cx, cz] = getFloorPlanCenter(floorPlan.rooms, floorPlan.walls);
+    const gSize = Math.max(80, Math.ceil((span * 2.5) / 10) * 10);
+    return {
+      groundCenter: [cx, cz] as [number, number],
+      groundSize: Math.max(240, span * 5),
+      gridSize: gSize,
+    };
+  }, [floorPlan.rooms, floorPlan.walls]);
 
   return (
     <group>
@@ -640,14 +685,19 @@ export const HouseScene: React.FC<HouseSceneProps> = ({ houseGroupRef }) => {
       <mesh
         ref={groundRef}
         rotation={[-Math.PI / 2, 0, 0]}
-        position={[5, -0.04, 4.5]}
+        position={[groundCenter[0], -0.04, groundCenter[1]]}
         receiveShadow
       >
-        <planeGeometry args={[80, 80]} />
+        <planeGeometry args={[groundSize, groundSize]} />
         <meshStandardMaterial color="#F4F3EE" roughness={0.95} metalness={0} />
       </mesh>
 
-      {showGrid && <gridHelper args={[40, 40, '#D8DBD4', '#E8EAE4']} position={[5, -0.035, 4.5]} />}
+      {showGrid && (
+        <gridHelper
+          args={[gridSize, Math.min(120, gridSize), '#D8DBD4', '#E8EAE4']}
+          position={[groundCenter[0], -0.035, groundCenter[1]]}
+        />
+      )}
 
       {/* Exportable 3D House Group */}
       <group ref={houseGroupRef} name="tilevision_house">
@@ -666,34 +716,23 @@ export const HouseScene: React.FC<HouseSceneProps> = ({ houseGroupRef }) => {
 
         {/* Individual Walls with Door & Window Cutouts */}
         {showWalls &&
-          floorPlan.walls
-            .filter((w) => {
-              if (hiddenWallIds.includes(w.id)) return false;
-              if (wallFilterMode === 'hide_exterior' && w.type === 'exterior') return false;
-              if (
-                wallFilterMode === 'selected_room' &&
-                selectedRoom &&
-                selectedRoom.wallIds.length > 0 &&
-                !selectedRoom.wallIds.includes(w.id)
-              ) {
-                return false;
-              }
-              return true;
-            })
-            .map((wall) => (
+          resolvedWalls.map((wall) => {
+            const baseWallId = wall.id.replace(/_(a|b)$/, '');
+            return (
               <WallMesh
                 key={wall.id}
                 wall={wall}
-                openings={floorPlan.openings.filter((o) => o.wallId === wall.id)}
-                assignment={architecturalView ? undefined : surfaceAssignments[`wall::${wall.id}`]}
-                isSelected={selectedSurfaceId === `wall::${wall.id}`}
-                onSelect={selectSurface}
+                openings={openingsByWall.get(wall.id) ?? []}
+                assignment={architecturalView ? undefined : surfaceAssignments[`wall::${baseWallId}`]}
+                isSelected={selectedSurfaceId === `wall::${baseWallId}`}
+                onSelect={() => selectSurface(`wall::${baseWallId}`)}
                 closedDoorIds={closedDoorIds}
                 onToggleDoor={toggleDoorOpen}
                 openWindowIds={openWindowIds}
                 onToggleWindow={toggleWindowOpen}
               />
-            ))}
+            );
+          })}
 
         {/* Staircases */}
         {(floorPlan.staircases ?? []).map((st) => (

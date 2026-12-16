@@ -14,7 +14,14 @@ import { isOutdoorSiteCategory } from '../../types';
 import { imagePxToWorldMeters } from '../../utils/coordinateTransform';
 import { computeInteriorLabelPoint, computePolygonArea, computePolygonBounds, isPointInPolygon2D } from '../../utils/geometry2d';
 import { deskewCanvas, estimateSkewAngleDeg } from './deskew';
-import { runArchitecturalOCR } from './ocrService';
+import {
+  formatCanonicalRoomLabel,
+  groupNearbyOcrDetections,
+  isCommercialUnitCode,
+  isRoomKeyword,
+  parseDimensionText,
+  runArchitecturalOCR,
+} from './ocrService';
 import { classifyArchitecturalPlan } from './planClassifier';
 import { cleanPolygonVertices, isValidRoomPolygon } from './polygonValidation';
 import { inferCategoryFromLabel, reconstructRoomPolygons } from './roomReconstruction';
@@ -113,6 +120,146 @@ async function fetchCubiCasaPredictions(canvas: HTMLCanvasElement): Promise<Cubi
   }
 }
 
+interface RapidOcrDetection {
+  text: string;
+  confidence: number;
+  bbox: [number, number, number, number];
+  center: [number, number];
+}
+
+interface VectorPdfResult {
+  hasVectorGeometry: boolean;
+  wallSegments: { x1: number; y1: number; x2: number; y2: number; thickness: number; orientation: 'h' | 'v' | 'diag'; confidence: number }[];
+  curvedPaths?: { points: [number, number][]; confidence: number }[];
+  openings: { type: 'door' | 'window'; bbox: [number, number, number, number]; center: [number, number]; confidence: number }[];
+  ocrDetections: RapidOcrDetection[];
+}
+
+interface CurveInferResult {
+  diagonalWalls: { x1: number; y1: number; x2: number; y2: number; thickness: number; confidence: number }[];
+  curvedArcs: { points: [number, number][]; arcLength: number; confidence: number }[];
+}
+
+async function fetchCurvesAndDiagonals(canvas: HTMLCanvasElement): Promise<CurveInferResult> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch('http://127.0.0.1:8000/curve-infer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageDataUrl: canvas.toDataURL('image/png') }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return { diagonalWalls: [], curvedArcs: [] };
+    const data = await resp.json();
+    return {
+      diagonalWalls: Array.isArray(data?.diagonalWalls) ? data.diagonalWalls : [],
+      curvedArcs: Array.isArray(data?.curvedArcs) ? data.curvedArcs : [],
+    };
+  } catch {
+    return { diagonalWalls: [], curvedArcs: [] };
+  }
+}
+
+async function fetchRapidOcr(imageDataUrl: string, scaleFactor: number): Promise<RapidOcrDetection[]> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const resp = await fetch('http://127.0.0.1:8000/ocr-infer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageDataUrl }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    const raw: RapidOcrDetection[] = Array.isArray(data?.detections) ? data.detections : [];
+    if (Math.abs(scaleFactor - 1) < 1e-4) return raw;
+    return raw.map((d) => ({
+      ...d,
+      bbox: [
+        d.bbox[0] * scaleFactor,
+        d.bbox[1] * scaleFactor,
+        d.bbox[2] * scaleFactor,
+        d.bbox[3] * scaleFactor,
+      ],
+      center: [d.center[0] * scaleFactor, d.center[1] * scaleFactor],
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchVectorPdf(
+  rawPdfBuffer: ArrayBuffer | undefined,
+  pageIndex: number,
+  w: number,
+  h: number
+): Promise<VectorPdfResult | null> {
+  if (!rawPdfBuffer) return null;
+  try {
+    const bytes = new Uint8Array(rawPdfBuffer);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    const pdfBase64 = btoa(binary);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch('http://127.0.0.1:8000/vector-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pdfBase64, pageIndex, targetWidth: w, targetHeight: h }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch {
+    return null;
+  }
+}
+
+interface YoloSymbolDetection {
+  type: string;
+  bbox: [number, number, number, number];
+  center: [number, number];
+  confidence: number;
+  source: string;
+}
+
+interface YoloInferResponse {
+  yoloUsed: boolean;
+  weightsPresent: boolean;
+  detections: YoloSymbolDetection[];
+}
+
+async function fetchYoloAndSymbols(canvas: HTMLCanvasElement): Promise<YoloInferResponse> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch('http://127.0.0.1:8000/yolo-infer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageDataUrl: canvas.toDataURL('image/png') }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return { yoloUsed: false, weightsPresent: false, detections: [] };
+    const data = await resp.json();
+    return {
+      yoloUsed: Boolean(data?.yoloUsed),
+      weightsPresent: Boolean(data?.weightsPresent),
+      detections: Array.isArray(data?.detections) ? data.detections : [],
+    };
+  } catch {
+    return { yoloUsed: false, weightsPresent: false, detections: [] };
+  }
+}
+
 export async function analyzeFloorPlanImage(options: {
   dataUrl: string;
   planName: string;
@@ -121,6 +268,8 @@ export async function analyzeFloorPlanImage(options: {
   knownWallMeters: number;
   calibrationLinePx: { start: [number, number]; end: [number, number] } | null;
   textHints?: string[];
+  rawPdfBuffer?: ArrayBuffer;
+  pdfPageIndex?: number;
 }): Promise<CVAnalysisResult> {
   const t0 = performance.now();
   const img = await loadImage(options.dataUrl);
@@ -147,17 +296,108 @@ export async function analyzeFloorPlanImage(options: {
   // 1 & 2. Preprocessing + Wall Network Reconstruction
   const wallNet = reconstructWallNetwork(rgba, w, h);
 
-  // 3. Architectural OCR + Hybrid CubiCasa5k Semantic Inference (parallel)
-  const [ocr, cubiRes] = await Promise.all([
+  // 3. Architectural OCR (Tesseract + Full-Res Tiled RapidOCR ONNX) + YOLO ONNX + Curves + Vector PDF (parallel).
+  // Automatically switches off CubiCasa5k when YOLO ONNX weights are present; falls back to CubiCasa only if YOLO weights are absent.
+  const [ocr, rapidOcrDets, yoloResp, curveRes, vectorPdf] = await Promise.all([
     runArchitecturalOCR(canvas, options.textHints ?? [], wallNet.cleanWallMask),
-    fetchCubiCasaPredictions(canvas),
+    fetchRapidOcr(options.dataUrl, scaleFactor),
+    fetchYoloAndSymbols(canvas),
+    fetchCurvesAndDiagonals(canvas),
+    fetchVectorPdf(options.rawPdfBuffer, options.pdfPageIndex ?? 0, w, h),
   ]);
+
+  // Run CubiCasa5k only if YOLO ONNX + CAD symbols found fewer than 2 openings (e.g. colored/shaded residential plans)
+  const cubiOpeningCount = yoloResp.detections.filter(
+    (d) => d.type === 'door' || d.type === 'sliding_door' || d.type === 'window' || d.type === 'sliding_window'
+  ).length;
+  const cubiRes =
+    yoloResp.weightsPresent && cubiOpeningCount >= 2
+      ? { rooms: [], openings: [], wallSegments: [] }
+      : await fetchCubiCasaPredictions(canvas);
+
+  // Fuse YOLO ONNX / CAD symbol opening detections
+  for (const yd of yoloResp.detections) {
+    if (yd.type === 'door' || yd.type === 'sliding_door' || yd.type === 'window' || yd.type === 'sliding_window') {
+      cubiRes.openings.push({
+        type: yd.type === 'window' || yd.type === 'sliding_window' ? 'window' : 'door',
+        bbox: yd.bbox,
+        center: yd.center,
+        confidence: yd.confidence,
+      });
+    }
+  }
+
+  // Merge high-accuracy RapidOCR (PaddleOCR ONNX) & Vector PDF text detections into ocr.roomLabels / ocr.dimensions
+  const groupedExtraOcr = groupNearbyOcrDetections([
+    ...rapidOcrDets,
+    ...(vectorPdf?.ocrDetections ?? []),
+  ]);
+  for (const det of groupedExtraOcr) {
+    if (!det.text || det.confidence < 0.45) continue;
+    const cx = det.center[0];
+    const cy = det.center[1];
+    const dim = parseDimensionText(det.text);
+    if (dim) {
+      const dupDim = ocr.dimensions.some((d) => Math.hypot(d.centerX - cx, d.centerY - cy) <= 28);
+      if (!dupDim) {
+        ocr.dimensions.push({ ...dim, rawText: det.text, centerX: cx, centerY: cy });
+      }
+    }
+    if (isRoomKeyword(det.text) || isCommercialUnitCode(det.text)) {
+      const cleanLabel = formatCanonicalRoomLabel(det.text);
+      const dupLbl = ocr.roomLabels.some(
+        (l) => l.label === cleanLabel && Math.hypot(l.centerX - cx, l.centerY - cy) <= 32
+      );
+      if (!dupLbl) {
+        ocr.roomLabels.push({
+          label: cleanLabel,
+          rawText: det.text,
+          centerX: cx,
+          centerY: cy,
+          bbox: { x0: det.bbox[0], y0: det.bbox[1], x1: det.bbox[2], y1: det.bbox[3] },
+          confidence: det.confidence,
+        });
+      }
+    }
+  }
+
+  // Fuse Vector PDF openings & orthogonal walls when available
+  if (vectorPdf?.hasVectorGeometry) {
+    for (const vo of vectorPdf.openings) {
+      cubiRes.openings.push(vo);
+    }
+    for (const vw of vectorPdf.wallSegments) {
+      if (vw.orientation === 'diag') continue;
+      const dup = wallNet.mergedWalls.some((ow) => {
+        if (ow.orientation !== vw.orientation) return false;
+        return vw.orientation === 'h'
+          ? Math.abs(ow.y1 - vw.y1) <= 10 && Math.min(ow.x2, vw.x2) - Math.max(ow.x1, vw.x1) >= 14
+          : Math.abs(ow.x1 - vw.x1) <= 10 && Math.min(ow.y2, vw.y2) - Math.max(ow.y1, vw.y1) >= 14;
+      });
+      if (!dup) {
+        wallNet.mergedWalls.push({
+          id: `vec_wall_${wallNet.mergedWalls.length + 1}`,
+          x1: vw.x1,
+          y1: vw.y1,
+          x2: vw.x2,
+          y2: vw.y2,
+          thickness: vw.thickness,
+          orientation: vw.orientation,
+          isExterior: false,
+          disconnected: false,
+        });
+      }
+    }
+  }
+
   const cubiRooms = cubiRes.rooms;
 
   // Fuse CubiCasa neural wall segments not already covered by OpenCV walls,
-  // but reject hallucinated CubiCasa walls spanning across empty open bays or thin glass curtain walls (<35% solid mask support).
+  // rejecting only long hallucinated CubiCasa walls (>110px) that span across empty bays/glass with <20% solid support.
   const hasSolidMaskSupport = (cw: { x1: number; y1: number; x2: number; y2: number; orientation: 'h' | 'v' }) => {
-    const steps = Math.max(8, Math.round(Math.hypot(cw.x2 - cw.x1, cw.y2 - cw.y1) / 3));
+    const len = Math.hypot(cw.x2 - cw.x1, cw.y2 - cw.y1);
+    if (len <= 110) return true;
+    const steps = Math.max(8, Math.round(len / 3));
     let hits = 0;
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
@@ -173,7 +413,7 @@ export async function analyzeFloorPlanImage(options: {
       }
       if (found) hits++;
     }
-    return hits / (steps + 1) >= 0.35;
+    return hits / (steps + 1) >= 0.2;
   };
 
   let cubiWallIdx = 1;
@@ -337,6 +577,45 @@ export async function analyzeFloorPlanImage(options: {
     source: 'auto',
     disconnected: wl.disconnected,
   }));
+
+  // Fuse diagonal architectural walls from OpenCV Hough + Vector PDF
+  const diagSources = [
+    ...curveRes.diagonalWalls,
+    ...(vectorPdf?.wallSegments.filter((vw) => vw.orientation === 'diag') ?? []),
+  ];
+  diagSources.slice(0, 24).forEach((dw, idx) => {
+    const start = imagePxToWorldMeters(dw.x1, dw.y1, canonicalTransform);
+    const end = imagePxToWorldMeters(dw.x2, dw.y2, canonicalTransform);
+    if (Math.hypot(end[0] - start[0], end[1] - start[1]) < 0.8) return;
+    walls.push({
+      id: `diag_wall_${idx + 1}`,
+      start,
+      end,
+      thickness: Number(Math.max(0.12, Math.min(0.32, dw.thickness / pixelsPerMeter)).toFixed(2)),
+      height: options.ceilingHeight,
+      type: 'exterior',
+      source: 'auto',
+    });
+  });
+
+  // Fuse sampled Bezier curves from Vector PDFs as curved railing/boundary segments
+  (vectorPdf?.curvedPaths ?? []).slice(0, 20).forEach((cp, cIdx) => {
+    for (let i = 0; i < cp.points.length - 1; i++) {
+      const sPt = imagePxToWorldMeters(cp.points[i][0], cp.points[i][1], canonicalTransform);
+      const ePt = imagePxToWorldMeters(cp.points[i + 1][0], cp.points[i + 1][1], canonicalTransform);
+      if (Math.hypot(ePt[0] - sPt[0], ePt[1] - sPt[1]) < 0.15) continue;
+      walls.push({
+        id: `vec_curve_${cIdx}_${i}`,
+        start: sPt,
+        end: ePt,
+        thickness: 0.08,
+        height: 1.05,
+        type: 'exterior',
+        source: 'auto',
+        isRailing: true,
+      });
+    }
+  });
 
   const openings: OpeningData[] = wallNet.bridgedOpenings.map((op, idx) => {
     const parentWall = wallNet.mergedWalls.find((wl) => wl.id === op.wallId);

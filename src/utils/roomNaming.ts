@@ -16,6 +16,24 @@ function inferSafeFallbackBase(room: RoomData): string {
   if (room.category === 'bedroom') return 'Bedroom';
   if (room.category === 'hallway') return 'Foyer / Passage';
 
+  // Commercial & site categories
+  if (room.category === 'office') return 'Office';
+  if (room.category === 'reception') return 'Reception';
+  if (room.category === 'cafeteria') return 'Cafeteria';
+  if (room.category === 'lift_lobby') return 'Lift Lobby';
+  if (room.category === 'corridor') return 'Corridor';
+  if (room.category === 'service_room') return 'Service Room';
+  if (room.category === 'loading_bay') return 'Loading Bay';
+  if (room.category === 'lift') return 'Lift';
+  if (room.category === 'garden') return 'Garden';
+  if (room.category === 'landscape') return 'Landscape';
+  if (room.category === 'parking_bay') return 'Parking Bay';
+  if (room.category === 'driveway') return 'Driveway';
+  if (room.category === 'plaza') return 'Entrance Plaza';
+  if (room.category === 'walkway') return 'Walkway';
+  if (room.category === 'road') return 'Road';
+  if (room.category === 'outdoor_paved') return 'Outdoor Paved';
+
   // Never guess Bedroom/Kitchen/Bathroom from area alone when ambiguous
   return room.spaceType === 'open' ? 'Open Space' : 'Unlabeled Space';
 }

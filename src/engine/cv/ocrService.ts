@@ -171,6 +171,7 @@ const FUZZY_ROOM_PATTERNS: { re: RegExp; canonical: string }[] = [
   { re: /PA[S5]{2}AG[E3]|C[O0]RR[I1]D[O0]R/, canonical: 'Corridor' },
   { re: /L[I1]FT\s*L[O0]BBY|ELEVAT[O0]R\s*L[O0]BBY/, canonical: 'Lift Lobby' },
   { re: /\bL[I1]FT\b|\bELEVAT[O0]R\b/, canonical: 'Lift' },
+  { re: /RECEPT[I1][O0]N.*WA[I1]T[I1]NG|WA[I1]T[I1]NG.*RECEPT[I1][O0]N/, canonical: 'Reception / Waiting' },
   { re: /RECEPT[I1][O0]N|WA[I1]T[I1]NG/, canonical: 'Reception' },
   { re: /CAFETER[I1]A|CANTEEN|\bCAFE\b/, canonical: 'Cafeteria' },
   { re: /METER\s*R[O0]{2}M|\bMETER\b/, canonical: 'Meter Room' },
@@ -198,7 +199,31 @@ export function isRoomKeyword(text: string): boolean {
   return ROOM_KEYWORDS.some((kw) => upper.includes(kw)) || FUZZY_ROOM_PATTERNS.some((p) => p.re.test(upper));
 }
 
-function formatCanonicalRoomLabel(raw: string): string {
+export function isCommercialUnitCode(text: string): boolean {
+  const clean = text.trim();
+  if (/^(?:OFFICE|UNIT|SHOP|BAY|RM|ROOM|SUITE|HALL|CABIN)\s*[-#:]?\s*\d{1,4}[A-Z]?$/i.test(clean)) {
+    return true;
+  }
+  // 2-digit bay numbers (01..99) or 3-4 digit suite numbers (104, 1301) excluding calendar years
+  if (/^\d{2,4}[A-Z]?$/.test(clean) && !/^(19|20)\d{2}$/.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+export function formatCanonicalRoomLabel(raw: string): string {
+  const trimmed = raw.trim();
+  const officeMatch = trimmed.match(/^(OFFICE|UNIT|SHOP|BAY|RM|ROOM|SUITE|CABIN)\s*[-#:]?\s*(\d{1,4}[A-Z]?)$/i);
+  if (officeMatch) {
+    const prefix = officeMatch[1].charAt(0).toUpperCase() + officeMatch[1].slice(1).toLowerCase();
+    return `${prefix === 'Rm' ? 'Room' : prefix} ${officeMatch[2].toUpperCase()}`;
+  }
+  if (/^\d{2}$/.test(trimmed)) {
+    return `Bay ${trimmed}`;
+  }
+  if (/^\d{3,4}[A-Z]?$/.test(trimmed)) {
+    return `Unit ${trimmed.toUpperCase()}`;
+  }
   const upper = raw.toUpperCase().replace(/\s+/g, ' ').trim();
   for (const { re, canonical } of FUZZY_ROOM_PATTERNS) {
     if (re.test(upper)) return canonical;
@@ -206,6 +231,65 @@ function formatCanonicalRoomLabel(raw: string): string {
   return raw
     .toLowerCase()
     .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export interface RawOcrBox {
+  text: string;
+  confidence: number;
+  bbox: [number, number, number, number];
+  center: [number, number];
+}
+
+/**
+ * Clusters vertically adjacent OCR boxes that horizontally overlap into multi-line blocks
+ * (e.g. "BED" + "ROOM" -> "BED ROOM") before keyword matching.
+ */
+export function groupNearbyOcrDetections(detections: RawOcrBox[]): RawOcrBox[] {
+  if (detections.length <= 1) return detections;
+  const sorted = [...detections].sort((a, b) => a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0]);
+  const used = new Uint8Array(sorted.length);
+  const grouped: RawOcrBox[] = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    const cluster = [sorted[i]];
+
+    for (let j = i + 1; j < sorted.length; j++) {
+      if (used[j]) continue;
+      const last = cluster[cluster.length - 1];
+      const cand = sorted[j];
+      const lastH = Math.max(8, last.bbox[3] - last.bbox[1]);
+      const candH = Math.max(8, cand.bbox[3] - cand.bbox[1]);
+      const vGap = cand.bbox[1] - last.bbox[3];
+      const hOverlap = Math.min(last.bbox[2], cand.bbox[2]) - Math.max(last.bbox[0], cand.bbox[0]);
+      const minW = Math.max(10, Math.min(last.bbox[2] - last.bbox[0], cand.bbox[2] - cand.bbox[0]));
+      if (vGap >= -4 && vGap <= Math.max(lastH, candH) * 1.4 && (hOverlap >= -10 || Math.abs(last.center[0] - cand.center[0]) <= minW * 0.6)) {
+        // Do not merge a dimension line into a room-name line; keep dimensions separate
+        if (!parseDimensionText(cand.text) && !parseDimensionText(last.text)) {
+          cluster.push(cand);
+          used[j] = 1;
+        }
+      }
+    }
+
+    if (cluster.length === 1) {
+      grouped.push(cluster[0]);
+    } else {
+      const x0 = Math.min(...cluster.map((c) => c.bbox[0]));
+      const y0 = Math.min(...cluster.map((c) => c.bbox[1]));
+      const x1 = Math.max(...cluster.map((c) => c.bbox[2]));
+      const y1 = Math.max(...cluster.map((c) => c.bbox[3]));
+      const avgConf = cluster.reduce((s, c) => s + c.confidence, 0) / cluster.length;
+      grouped.push({
+        text: cluster.map((c) => c.text).join(' ').replace(/\s+/g, ' ').trim(),
+        confidence: Number(avgConf.toFixed(3)),
+        bbox: [x0, y0, x1, y1],
+        center: [Number(((x0 + x1) / 2).toFixed(1)), Number(((y0 + y1) / 2).toFixed(1))],
+      });
+    }
+  }
+  return grouped;
 }
 
 function buildOcrEnhancedCanvas(

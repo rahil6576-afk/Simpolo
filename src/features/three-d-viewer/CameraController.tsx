@@ -268,6 +268,14 @@ export const CameraController: React.FC<CameraControllerProps> = ({ mobileMoveRe
     }
   });
 
+  const allPts = [
+    ...floorPlan.rooms.flatMap((r) => r.polygon),
+    ...floorPlan.walls.flatMap((w) => [w.start, w.end]),
+  ];
+  const sceneBounds = computePolygonBounds(allPts);
+  const sceneSpan = Math.max(10, sceneBounds.width, sceneBounds.length);
+  const dynamicMaxDistance = Math.max(100, sceneSpan * 4.5);
+
   if (cameraMode === 'walkthrough') {
     return null;
   }
@@ -280,7 +288,7 @@ export const CameraController: React.FC<CameraControllerProps> = ({ mobileMoveRe
       dampingFactor={0.08}
       maxPolarAngle={cameraMode === 'topdown' ? 0.05 : Math.PI / 2 - 0.04}
       minDistance={1.5}
-      maxDistance={32}
+      maxDistance={dynamicMaxDistance}
     />
   );
 };

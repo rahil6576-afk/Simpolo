@@ -80,6 +80,8 @@ interface AppState {
   uploadedFile: UploadedPlanFile | null;
   calibration: CalibrationSettings;
   floorPlan: FloorPlanModel;
+  floorPlanHistoryPast: FloorPlanModel[];
+  floorPlanHistoryFuture: FloorPlanModel[];
   cvDiagnostics: CVDiagnostics | null;
   isDemoMode: boolean;
 
@@ -119,7 +121,10 @@ interface AppState {
   // Floor Plan Editing (2D Analysis & Correction)
   setFloorPlan: (plan: FloorPlanModel, isDemo?: boolean) => void;
   setCvDiagnostics: (diag: CVDiagnostics | null) => void;
-  updateRoom: (roomId: string, updater: (room: RoomData) => RoomData) => void;
+  updateRoom: (roomId: string, updater: (room: RoomData) => RoomData, recordHistory?: boolean) => void;
+  pushFloorPlanHistory: () => void;
+  undoFloorPlan: () => void;
+  redoFloorPlan: () => void;
   addRoom: (room: RoomData) => void;
   deleteRoom: (roomId: string) => void;
   addWall: (wall: WallData) => void;
@@ -206,8 +211,37 @@ interface AppState {
   setInstallationCostPerSqFt: (cost: number) => void;
 }
 
+export const STUDIO_TAB_SNAPSHOT_KEY = 'tilevision_studio_tab_snapshot';
+
+function loadInitialStudioTabSnapshot(): {
+  isTab: boolean;
+  floorPlan?: FloorPlanModel;
+  surfaceAssignments?: Record<string, SurfaceAssignment>;
+  selectedRoomId?: string;
+  selectedSurfaceId?: string;
+  isDemoMode?: boolean;
+} {
+  if (typeof window === 'undefined') return { isTab: false };
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('studioTab') !== '1') return { isTab: false };
+  try {
+    const raw = localStorage.getItem(STUDIO_TAB_SNAPSHOT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.floorPlan?.rooms?.length > 0) {
+        return { isTab: true, ...parsed };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { isTab: true };
+}
+
+const initialTabSnap = loadInitialStudioTabSnapshot();
+
 export const useAppStore = create<AppState>((set, get) => ({
-  currentPage: 'landing',
+  currentPage: initialTabSnap.isTab ? 'studio' : 'landing',
   uploadedFile: null,
   calibration: {
     ceilingHeight: 3.0,
@@ -215,16 +249,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     knownWallMeters: 5.0,
     calibrationLinePx: null,
   },
-  floorPlan: DEMO_APARTMENT,
+  floorPlan: initialTabSnap.floorPlan ?? DEMO_APARTMENT,
   cvDiagnostics: null,
-  isDemoMode: true,
+  isDemoMode: initialTabSnap.isDemoMode ?? true,
 
-  selectedRoomId: DEMO_APARTMENT.rooms[0].id,
-  selectedSurfaceId: `${DEMO_APARTMENT.rooms[0].id}::floor`,
+  selectedRoomId: initialTabSnap.selectedRoomId ?? DEMO_APARTMENT.rooms[0].id,
+  selectedSurfaceId:
+    initialTabSnap.selectedSurfaceId ?? `${DEMO_APARTMENT.rooms[0].id}::floor`,
 
-  surfaceAssignments: { ...DEMO_DEFAULT_ASSIGNMENTS },
+  surfaceAssignments: initialTabSnap.surfaceAssignments ?? { ...DEMO_DEFAULT_ASSIGNMENTS },
   historyPast: [],
   historyFuture: [],
+  floorPlanHistoryPast: [],
+  floorPlanHistoryFuture: [],
 
   savedDesigns: loadSavedDesigns(),
 
@@ -262,6 +299,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       surfaceAssignments: { ...DEMO_DEFAULT_ASSIGNMENTS },
       historyPast: [],
       historyFuture: [],
+      floorPlanHistoryPast: [],
+      floorPlanHistoryFuture: [],
       cameraMode: 'dollhouse',
       showCeiling: false,
       showWalls: true,
@@ -319,11 +358,51 @@ export const useAppStore = create<AppState>((set, get) => ({
       surfaceAssignments: defaultAssignments,
       historyPast: [],
       historyFuture: [],
+      floorPlanHistoryPast: [],
+      floorPlanHistoryFuture: [],
       hiddenWallIds: [],
     });
   },
 
-  updateRoom: (roomId, updater) =>
+  pushFloorPlanHistory: () =>
+    set((state) => ({
+      floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+      floorPlanHistoryFuture: [],
+    })),
+
+  undoFloorPlan: () =>
+    set((state) => {
+      if (state.floorPlanHistoryPast.length === 0) return state;
+      const previous = state.floorPlanHistoryPast[state.floorPlanHistoryPast.length - 1];
+      persistActivePlan(previous);
+      const hasSelectedRoom = previous.rooms.some((r) => r.id === state.selectedRoomId);
+      const nextRoomId = hasSelectedRoom ? state.selectedRoomId : previous.rooms[0]?.id ?? '';
+      return {
+        floorPlan: previous,
+        floorPlanHistoryPast: state.floorPlanHistoryPast.slice(0, -1),
+        floorPlanHistoryFuture: [state.floorPlan, ...state.floorPlanHistoryFuture.slice(0, 39)],
+        selectedRoomId: nextRoomId,
+        selectedSurfaceId: nextRoomId ? `${nextRoomId}::floor` : '',
+      };
+    }),
+
+  redoFloorPlan: () =>
+    set((state) => {
+      if (state.floorPlanHistoryFuture.length === 0) return state;
+      const next = state.floorPlanHistoryFuture[0];
+      persistActivePlan(next);
+      const hasSelectedRoom = next.rooms.some((r) => r.id === state.selectedRoomId);
+      const nextRoomId = hasSelectedRoom ? state.selectedRoomId : next.rooms[0]?.id ?? '';
+      return {
+        floorPlan: next,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: state.floorPlanHistoryFuture.slice(1),
+        selectedRoomId: nextRoomId,
+        selectedSurfaceId: nextRoomId ? `${nextRoomId}::floor` : '',
+      };
+    }),
+
+  updateRoom: (roomId, updater, recordHistory = true) =>
     set((state) => {
       const nextPlan = {
         ...state.floorPlan,
@@ -332,7 +411,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         ),
       };
       persistActivePlan(nextPlan);
-      return { floorPlan: nextPlan };
+      return {
+        floorPlan: nextPlan,
+        ...(recordHistory
+          ? {
+              floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+              floorPlanHistoryFuture: [],
+            }
+          : {}),
+      };
     }),
 
   addRoom: (room) =>
@@ -340,11 +427,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       const computed = recomputeRoomMetrics(room);
       const skipTile = isOutdoorSiteCategory(computed.category) || computed.category === 'lift';
       const tile = getTileById('carrara-bianco-600x600');
+      const nextPlan = {
+        ...state.floorPlan,
+        rooms: [...state.floorPlan.rooms, computed],
+      };
+      persistActivePlan(nextPlan);
       return {
-        floorPlan: {
-          ...state.floorPlan,
-          rooms: [...state.floorPlan.rooms, computed],
-        },
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
         selectedRoomId: computed.id,
         selectedSurfaceId: `${computed.id}::floor`,
         surfaceAssignments: skipTile
@@ -368,8 +459,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => {
       const remaining = state.floorPlan.rooms.filter((r) => r.id !== roomId);
       const nextSelected = remaining[0]?.id ?? '';
+      const nextPlan = { ...state.floorPlan, rooms: remaining };
+      persistActivePlan(nextPlan);
       return {
-        floorPlan: { ...state.floorPlan, rooms: remaining },
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
         selectedRoomId:
           state.selectedRoomId === roomId ? nextSelected : state.selectedRoomId,
         selectedSurfaceId:
@@ -380,29 +475,47 @@ export const useAppStore = create<AppState>((set, get) => ({
     }),
 
   addWall: (wall) =>
-    set((state) => ({
-      floorPlan: {
+    set((state) => {
+      const nextPlan = {
         ...state.floorPlan,
         walls: [...state.floorPlan.walls, wall],
-      },
-    })),
+      };
+      persistActivePlan(nextPlan);
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
+    }),
 
   updateWall: (wallId, updater) =>
-    set((state) => ({
-      floorPlan: {
+    set((state) => {
+      const nextPlan = {
         ...state.floorPlan,
         walls: state.floorPlan.walls.map((w) => (w.id === wallId ? updater(w) : w)),
-      },
-    })),
+      };
+      persistActivePlan(nextPlan);
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
+    }),
 
   deleteWall: (wallId) =>
-    set((state) => ({
-      floorPlan: {
+    set((state) => {
+      const nextPlan = {
         ...state.floorPlan,
         walls: state.floorPlan.walls.filter((w) => w.id !== wallId),
         openings: state.floorPlan.openings.filter((o) => o.wallId !== wallId),
-      },
-    })),
+      };
+      persistActivePlan(nextPlan);
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
+    }),
 
   addOpening: (opening) =>
     set((state) => {
@@ -411,7 +524,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         openings: [...state.floorPlan.openings, opening],
       };
       persistActivePlan(nextPlan);
-      return { floorPlan: nextPlan };
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
     }),
 
   updateOpening: (openingId, updater) =>
@@ -421,7 +538,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         openings: state.floorPlan.openings.map((o) => (o.id === openingId ? updater(o) : o)),
       };
       persistActivePlan(nextPlan);
-      return { floorPlan: nextPlan };
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
     }),
 
   deleteOpening: (openingId) =>
@@ -431,7 +552,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         openings: state.floorPlan.openings.filter((o) => o.id !== openingId),
       };
       persistActivePlan(nextPlan);
-      return { floorPlan: nextPlan };
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
     }),
 
   addStaircase: (stair) =>
@@ -441,7 +566,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         staircases: [...(state.floorPlan.staircases ?? []), stair],
       };
       persistActivePlan(nextPlan);
-      return { floorPlan: nextPlan };
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
     }),
 
   updateStaircase: (stairId, updater) =>
@@ -453,7 +582,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         ),
       };
       persistActivePlan(nextPlan);
-      return { floorPlan: nextPlan };
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
     }),
 
   deleteStaircase: (stairId) =>
@@ -463,7 +596,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         staircases: (state.floorPlan.staircases ?? []).filter((st) => st.id !== stairId),
       };
       persistActivePlan(nextPlan);
-      return { floorPlan: nextPlan };
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
     }),
 
   mergeRooms: (roomIdA, roomIdB) =>
@@ -495,7 +632,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           .map((r) => (r.id === a.id ? merged : r)),
       };
       persistActivePlan(nextPlan);
-      return { floorPlan: nextPlan, selectedRoomId: merged.id };
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+        selectedRoomId: merged.id,
+      };
     }),
 
   splitRoom: (roomId, axis) =>
@@ -529,7 +671,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         rooms: state.floorPlan.rooms.flatMap((rm) => (rm.id === r.id ? [r1, r2] : [rm])),
       };
       persistActivePlan(nextPlan);
-      return { floorPlan: nextPlan };
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
     }),
 
   selectRoom: (roomId, alsoJumpCamera = false) =>

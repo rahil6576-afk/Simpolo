@@ -643,7 +643,7 @@ export function reconstructWallNetwork(
       }
     }
     const len = Math.hypot(a.x2 - a.x1, a.y2 - a.y1);
-    if (!connected && len < 80 && a.thickness < 8) {
+    if (!connected && len < 80 && a.thickness < 5) {
       furnitureFragmentsFiltered++;
       continue;
     }
@@ -818,14 +818,25 @@ export function reconstructWallNetwork(
   // Detect thin horizontal/vertical sliding-door & threshold lines (e.g. Balcony <-> Drawing Room)
   // that bridge between two structural walls. Must be thin (clear floor on both sides), not shaded room fills.
   const thresholdDividers: { x1: number; y1: number; x2: number; y2: number }[] = [];
-  const nearAnyStructuralWall = (px: number, py: number, tol = 20) =>
-    cleanMergedWalls.some((wl) => {
+  const snapToNearestWall = (px: number, py: number, tol = 28): [number, number] | null => {
+    let bestDist = tol;
+    let bestPt: [number, number] | null = null;
+    for (const wl of cleanMergedWalls) {
       const dx = wl.x2 - wl.x1;
       const dy = wl.y2 - wl.y1;
       const lSq = dx * dx + dy * dy;
       const t = lSq < 1e-6 ? 0 : Math.max(0, Math.min(1, ((px - wl.x1) * dx + (py - wl.y1) * dy) / lSq));
-      return Math.hypot(px - (wl.x1 + t * dx), py - (wl.y1 + t * dy)) <= tol;
-    });
+      const nx = wl.x1 + t * dx;
+      const ny = wl.y1 + t * dy;
+      const d = Math.hypot(px - nx, py - ny);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestPt = [nx, ny];
+      }
+    }
+    return bestPt;
+  };
+  const nearAnyStructuralWall = (px: number, py: number, tol = 22) => snapToNearestWall(px, py, tol) !== null;
 
   const minThreshRun = Math.max(40, Math.round(Math.min(w, h) * 0.06));
   for (let y = 6; y < h - 6; y += 2) {
@@ -835,18 +846,20 @@ export function reconstructWallNetwork(
         const sx = x;
         while (x < w && (neutralThinMask[y * w + x] || (x + 1 < w && neutralThinMask[y * w + x + 1]))) x++;
         const runLen = x - sx;
-        if (runLen >= minThreshRun && nearAnyStructuralWall(sx, y) && nearAnyStructuralWall(x, y)) {
+        const pStart = runLen >= minThreshRun ? snapToNearestWall(sx, y) : null;
+        const pEnd = runLen >= minThreshRun ? snapToNearestWall(x, y) : null;
+        if (pStart && pEnd) {
           // Verify it is a thin line (clear on both sides at +/- 5px), not a solid shaded floor fill
           let clearBothSides = 0;
           let samples = 0;
           for (let px = sx + 6; px < x - 6; px += 8) {
             samples++;
-            if (!neutralThinMask[(y - 5) * w + px] && !neutralThinMask[(y + 5) * w + px]) {
+            if (preprocessedGray[(y - 5) * w + px] >= 145 && preprocessedGray[(y + 5) * w + px] >= 145) {
               clearBothSides++;
             }
           }
           if (samples > 0 && clearBothSides / samples >= 0.6) {
-            thresholdDividers.push({ x1: sx, y1: y, x2: x, y2: y });
+            thresholdDividers.push({ x1: pStart[0], y1: y, x2: pEnd[0], y2: y });
           }
         }
       }
@@ -860,17 +873,19 @@ export function reconstructWallNetwork(
         const sy = y;
         while (y < h && (neutralThinMask[y * w + x] || (y + 1 < h && neutralThinMask[(y + 1) * w + x]))) y++;
         const runLen = y - sy;
-        if (runLen >= minThreshRun && nearAnyStructuralWall(x, sy) && nearAnyStructuralWall(x, y)) {
+        const pStart = runLen >= minThreshRun ? snapToNearestWall(x, sy) : null;
+        const pEnd = runLen >= minThreshRun ? snapToNearestWall(x, y) : null;
+        if (pStart && pEnd) {
           let clearBothSides = 0;
           let samples = 0;
           for (let py = sy + 6; py < y - 6; py += 8) {
             samples++;
-            if (!neutralThinMask[py * w + (x - 5)] && !neutralThinMask[py * w + (x + 5)]) {
+            if (preprocessedGray[py * w + (x - 5)] >= 145 && preprocessedGray[py * w + (x + 5)] >= 145) {
               clearBothSides++;
             }
           }
           if (samples > 0 && clearBothSides / samples >= 0.6) {
-            thresholdDividers.push({ x1: x, y1: sy, x2: x, y2: y });
+            thresholdDividers.push({ x1: x, y1: pStart[1], x2: x, y2: pEnd[1] });
           }
         }
       }
@@ -897,6 +912,7 @@ export function reconstructWallNetwork(
         preprocessedGray[bIdx] >= 130
       ) {
         const sx = x;
+        let gapMiss = 0;
         while (x < w && !structuralMask[y * w + x]) {
           const a2 = (y - 4) * w + x;
           const b2 = (y + 4) * w + x;
@@ -904,11 +920,19 @@ export function reconstructWallNetwork(
           const d2 =
             Math.abs(preprocessedGray[a2] - preprocessedGray[b2]) +
             Math.abs(chroma[a2] - chroma[b2]);
-          if (d2 < 22) break;
+          if (d2 < 22) {
+            gapMiss++;
+            if (gapMiss > 6) break;
+          } else {
+            gapMiss = 0;
+          }
           x++;
         }
-        if (x - sx >= minThreshRun && nearAnyStructuralWall(sx, y) && nearAnyStructuralWall(x, y)) {
-          thresholdDividers.push({ x1: sx, y1: y, x2: x, y2: y });
+        const ex = x - gapMiss;
+        const pStart = ex - sx >= minThreshRun ? snapToNearestWall(sx, y) : null;
+        const pEnd = ex - sx >= minThreshRun ? snapToNearestWall(ex, y) : null;
+        if (pStart && pEnd) {
+          thresholdDividers.push({ x1: pStart[0], y1: y, x2: pEnd[0], y2: y });
         }
       }
       x++;

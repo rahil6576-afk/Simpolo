@@ -155,6 +155,8 @@ export const UploadPage: React.FC<UploadPageProps> = ({ onAnalysisComplete }) =>
         knownWallMeters: calibration.knownWallMeters,
         calibrationLinePx: calibration.calibrationLinePx,
         textHints: pdfTextHints,
+        rawPdfBuffer: uploadedFile.rawPdfBuffer,
+        pdfPageIndex: (uploadedFile.selectedPdfPage ?? 1) - 1,
       });
       setFloorPlan(result.plan, false);
       setCvDiagnostics(result.diagnostics);

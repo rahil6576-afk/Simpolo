@@ -600,22 +600,76 @@ export function reconstructRoomPolygons(options: {
             .map((wl) => wl.id);
           if (nearWallIds.length === 0) continue;
 
-          const rawContour = traceComponentContour(openLabels, w, h, lbl, comp.firstX, comp.firstY);
-          const curvedPoly = douglasPeuckerPx(rawContour, 2.5);
+          // Prune thin <=3px exterior slivers/tails (e.g. narrow paper strips under adjacent walls)
+          // while preserving the main open balcony body and its curved corners.
+          const erodedComp = new Uint8Array(n);
+          for (let cy = Math.max(1, comp.minY); cy <= Math.min(h - 2, comp.maxY); cy++) {
+            for (let cx = Math.max(1, comp.minX); cx <= Math.min(w - 2, comp.maxX); cx++) {
+              const cIdx = cy * w + cx;
+              if (
+                openLabels[cIdx] === lbl &&
+                openLabels[cIdx - 1] === lbl &&
+                openLabels[cIdx + 1] === lbl &&
+                openLabels[cIdx - w] === lbl &&
+                openLabels[cIdx + w] === lbl &&
+                openLabels[cIdx - w - 1] === lbl &&
+                openLabels[cIdx - w + 1] === lbl &&
+                openLabels[cIdx + w - 1] === lbl &&
+                openLabels[cIdx + w + 1] === lbl
+              ) {
+                erodedComp[cIdx] = 1;
+              }
+            }
+          }
+          // Dilate eroded core back by 1px inside original component so rounded corners stay crisp
+          let coreFirstX = comp.firstX;
+          let coreFirstY = comp.firstY;
+          let coreCount = 0;
+          let cMinX = w, cMaxX = 0, cMinY = h, cMaxY = 0;
+          for (let cy = comp.minY; cy <= comp.maxY; cy++) {
+            for (let cx = comp.minX; cx <= comp.maxX; cx++) {
+              const cIdx = cy * w + cx;
+              if (openLabels[cIdx] !== lbl) continue;
+              const nearCore =
+                erodedComp[cIdx] ||
+                (cx > 0 && erodedComp[cIdx - 1]) ||
+                (cx < w - 1 && erodedComp[cIdx + 1]) ||
+                (cy > 0 && erodedComp[cIdx - w]) ||
+                (cy < h - 1 && erodedComp[cIdx + w]);
+              if (!nearCore) {
+                openLabels[cIdx] = -1;
+              } else {
+                coreCount++;
+                if (cx < cMinX) cMinX = cx;
+                if (cx > cMaxX) cMaxX = cx;
+                if (cy < cMinY) cMinY = cy;
+                if (cy > cMaxY) cMaxY = cy;
+                if (coreCount === 1 || cy < coreFirstY || (cy === coreFirstY && cx < coreFirstX)) {
+                  coreFirstX = cx;
+                  coreFirstY = cy;
+                }
+              }
+            }
+          }
+          if (coreCount < minOpenPx) continue;
+
+          const rawContour = traceComponentContour(openLabels, w, h, lbl, coreFirstX, coreFirstY);
+          const curvedPoly = douglasPeuckerPx(rawContour, 1.4);
           if (curvedPoly.length < 3) continue;
 
-          // Classify as 'enclosed' if it's a large interior living/dining zone (> 10% of image)
-          // so it isn't mislabeled as a balcony
-          const isLargeInterior = comp.count > w * h * 0.05 || nearWallIds.length >= 4;
+          const cleanBW = cMaxX - cMinX + 1;
+          const cleanBH = cMaxY - cMinY + 1;
+          // Classify as 'enclosed' only if it's a large interior living/dining zone (> 5% of image)
+          const isLargeInterior = coreCount > w * h * 0.05;
           rooms.push({
             id: isLargeInterior ? `room_${rooms.length + 1}` : `space_open_${rooms.length + 1}`,
             spaceType: isLargeInterior ? 'enclosed' : 'open',
             polygonPx: curvedPoly,
-            areaPx: comp.count,
-            widthPx: bw,
-            lengthPx: bh,
-            centerX: (comp.minX + comp.maxX) / 2,
-            centerY: (comp.minY + comp.maxY) / 2,
+            areaPx: coreCount,
+            widthPx: cleanBW,
+            lengthPx: cleanBH,
+            centerX: (cMinX + cMaxX) / 2,
+            centerY: (cMinY + cMaxY) / 2,
             wallIds: nearWallIds,
             uncertain: false,
             confidence: 0.85,
@@ -702,7 +756,22 @@ export function reconstructRoomPolygons(options: {
     }
   }
 
-  // Pass B: Bounded proximity fallback (<=75px) for remaining unlabeled rooms
+  const doesLineCrossWall = (x1: number, y1: number, x2: number, y2: number): boolean => {
+    const steps = Math.max(6, Math.round(Math.hypot(x2 - x1, y2 - y1) / 3));
+    let wallHits = 0;
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const px = Math.round(x1 + (x2 - x1) * t);
+      const py = Math.round(y1 + (y2 - y1) * t);
+      if (px >= 0 && px < w && py >= 0 && py < h && options.cleanWallMask[py * w + px]) {
+        wallHits++;
+      }
+    }
+    return wallHits >= 2;
+  };
+
+  // Pass B: Bounded proximity fallback (<=75px) for remaining unlabeled rooms,
+  // strictly rejecting matches that cross a solid structural wall.
   for (let li = 0; li < roomLabels.length; li++) {
     if (matchedLabelIndices.has(li)) continue;
     const lbl = roomLabels[li];
@@ -712,7 +781,7 @@ export function reconstructRoomPolygons(options: {
     for (const r of rooms) {
       if (r.matchedLabel) continue;
       const d = Math.hypot(r.centerX - lbl.centerX, r.centerY - lbl.centerY);
-      if (d < bestDist) {
+      if (d < bestDist && !doesLineCrossWall(lbl.centerX, lbl.centerY, r.centerX, r.centerY)) {
         bestDist = d;
         target = r;
       }

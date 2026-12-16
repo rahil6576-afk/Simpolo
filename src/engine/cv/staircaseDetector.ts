@@ -130,6 +130,108 @@ export function detectStaircases(options: {
     }
   }
 
+  // Also collect vertical thin non-structural runs (horizontal-travel staircases, directionDeg: 0)
+  const vRuns: ThinRun[] = [];
+  for (let x = 4; x < w - 4; x += 2) {
+    let y = 0;
+    while (y < h) {
+      const isDarkEnough = !preprocessedGray || preprocessedGray[y * w + x] <= maxTreadLum;
+      if (neutralThinMask[y * w + x] && !structuralMask[y * w + x] && isDarkEnough) {
+        const sy = y;
+        while (y < h && neutralThinMask[y * w + x] && !structuralMask[y * w + x]) y++;
+        const len = y - sy;
+        if (len >= minLen && len <= maxLen) {
+          vRuns.push({ x1: x, y1: sy, x2: x, y2: y, pos: x, len });
+        }
+      }
+      y++;
+    }
+  }
+
+  const usedV = new Uint8Array(vRuns.length);
+  for (let i = 0; i < vRuns.length; i++) {
+    if (usedV[i]) continue;
+    const base = vRuns[i];
+    const cluster: ThinRun[] = [base];
+    usedV[i] = 1;
+
+    for (let j = i + 1; j < vRuns.length; j++) {
+      if (usedV[j]) continue;
+      const cand = vRuns[j];
+      const last = cluster[cluster.length - 1];
+      const gapX = cand.pos - last.pos;
+      if (gapX < 4 || gapX > 22) continue;
+      const overlapY = Math.min(last.y2, cand.y2) - Math.max(last.y1, cand.y1);
+      if (overlapY >= Math.min(last.len, cand.len) * 0.7 && Math.abs(last.len - cand.len) <= 12) {
+        cluster.push(cand);
+        usedV[j] = 1;
+      }
+    }
+
+    if (cluster.length >= 5 && cluster.length <= 22) {
+      const gaps: number[] = [];
+      for (let k = 1; k < cluster.length; k++) {
+        gaps.push(cluster[k].pos - cluster[k - 1].pos);
+      }
+      const meanGap = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+      const variance = gaps.reduce((a, g) => a + (g - meanGap) ** 2, 0) / gaps.length;
+      const lenSpread = Math.max(...cluster.map((c) => c.len)) - Math.min(...cluster.map((c) => c.len));
+      const minClusterCount = floors > 1 || hasStairOcr ? 5 : 6;
+      const maxStdDev = floors > 1 || hasStairOcr ? 2.5 : 1.6;
+      const maxLenSpread = floors > 1 || hasStairOcr ? 6 : 4;
+      if (cluster.length >= minClusterCount && Math.sqrt(variance) <= maxStdDev && lenSpread <= maxLenSpread) {
+        const minX = cluster[0].x1 / pixelsPerMeter;
+        const maxX = cluster[cluster.length - 1].x1 / pixelsPerMeter;
+        const minY = Math.min(...cluster.map((c) => c.y1)) / pixelsPerMeter;
+        const maxY = Math.max(...cluster.map((c) => c.y2)) / pixelsPerMeter;
+        const widthM = Number((maxY - minY).toFixed(2));
+        const lengthM = Number(Math.max(1.2, maxX - minX).toFixed(2));
+        const stepCount = cluster.length + 1;
+        const polygon: Point2D[] = [
+          [Number(minX.toFixed(2)), Number(minY.toFixed(2))],
+          [Number(maxX.toFixed(2)), Number(minY.toFixed(2))],
+          [Number(maxX.toFixed(2)), Number(maxY.toFixed(2))],
+          [Number(minX.toFixed(2)), Number(maxY.toFixed(2))],
+        ];
+        staircases.push({
+          id: `stair_${staircases.length + 1}`,
+          configuration: 'straight',
+          polygon,
+          width: widthM,
+          length: lengthM,
+          stepCount,
+          treadDepth: Number((lengthM / stepCount).toFixed(3)),
+          riserHeight: Number((ceilingHeight / stepCount).toFixed(3)),
+          totalRise: ceilingHeight,
+          directionDeg: 0,
+          hasLanding: false,
+          confidence: 0.84,
+          source: 'auto',
+          uncertain: true,
+        });
+      }
+    }
+  }
+
+  // Classify L-shaped / U-shaped staircase landings when two flights are within 1.8m
+  for (let i = 0; i < staircases.length; i++) {
+    for (let j = i + 1; j < staircases.length; j++) {
+      const a = staircases[i];
+      const b = staircases[j];
+      const ax = (a.polygon[0][0] + a.polygon[2][0]) / 2;
+      const az = (a.polygon[0][1] + a.polygon[2][1]) / 2;
+      const bx = (b.polygon[0][0] + b.polygon[2][0]) / 2;
+      const bz = (b.polygon[0][1] + b.polygon[2][1]) / 2;
+      if (Math.hypot(ax - bx, az - bz) <= 3.5) {
+        const sameAxis = Math.abs((a.directionDeg % 180) - (b.directionDeg % 180)) < 15;
+        a.configuration = sameAxis ? 'u_shaped' : 'l_shaped';
+        b.configuration = a.configuration;
+        a.hasLanding = true;
+        b.hasLanding = true;
+      }
+    }
+  }
+
   // OCR fallback if a STAIR label exists with no detected tread cluster
   for (const lbl of roomLabels) {
     if (lbl.centerX < 0) continue;

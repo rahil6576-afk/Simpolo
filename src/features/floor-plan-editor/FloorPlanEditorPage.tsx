@@ -3,23 +3,25 @@ import {
   Activity,
   ArrowRight,
   Box,
+  Check,
   ChevronDown,
   ChevronRight,
   DoorOpen,
   Eraser,
-  Footprints,
   Grid,
   Hand,
   Layers,
   Maximize2,
   Minus,
   MousePointer2,
+  Pencil,
   Pentagon,
   RotateCcw,
   Ruler,
   Scan,
   Trash2,
   TriangleAlert,
+  Undo2,
   X,
   ZoomIn,
   ZoomOut,
@@ -50,6 +52,7 @@ type EditorTool =
   | 'measure'
   | 'add_door'
   | 'add_window'
+  | 'add_sliding_door'
   | 'add_stair'
   | 'erase';
 
@@ -85,6 +88,18 @@ function hasSelfIntersection(poly: Point2D[]): boolean {
   return false;
 }
 
+function sampleQuadraticBezier(p0: Point2D, ctrl: Point2D, p2: Point2D, segments = 10): Point2D[] {
+  const pts: Point2D[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const mt = 1 - t;
+    const x = mt * mt * p0[0] + 2 * mt * t * ctrl[0] + t * t * p2[0];
+    const z = mt * mt * p0[1] + 2 * mt * t * ctrl[1] + t * t * p2[1];
+    pts.push([Number(x.toFixed(3)), Number(z.toFixed(3))]);
+  }
+  return pts;
+}
+
 export const FloorPlanEditorPage: React.FC<{
   analysisStatus?: 'success' | 'partial' | 'manual_needed';
   analysisSummary?: string;
@@ -110,6 +125,10 @@ export const FloorPlanEditorPage: React.FC<{
   const mergeRooms = useAppStore((s) => s.mergeRooms);
   const splitRoom = useAppStore((s) => s.splitRoom);
   const setFloorPlan = useAppStore((s) => s.setFloorPlan);
+  const undoFloorPlan = useAppStore((s) => s.undoFloorPlan);
+  const redoFloorPlan = useAppStore((s) => s.redoFloorPlan);
+  const pushFloorPlanHistory = useAppStore((s) => s.pushFloorPlanHistory);
+  const canUndoFloorPlan = useAppStore((s) => s.floorPlanHistoryPast.length > 0);
   const setArchitecturalView = useAppStore((s) => s.setArchitecturalView);
   const setCameraMode = useAppStore((s) => s.setCameraMode);
 
@@ -118,6 +137,8 @@ export const FloorPlanEditorPage: React.FC<{
   const [selectedWallId, setSelectedWallId] = useState<string>('');
   const [selectedOpeningId, setSelectedOpeningId] = useState<string>('');
   const [selectedStairId, setSelectedStairId] = useState<string>('');
+  const [editingRoomNameId, setEditingRoomNameId] = useState<string | null>(null);
+  const [editingRoomNameDraft, setEditingRoomNameDraft] = useState<string>('');
   const [mergeTargetId, setMergeTargetId] = useState<string>('');
   const [autoWallsForRoom, setAutoWallsForRoom] = useState<boolean>(true);
   const [wallTypeToAdd, setWallTypeToAdd] = useState<'exterior' | 'interior'>('interior');
@@ -162,8 +183,12 @@ export const FloorPlanEditorPage: React.FC<{
   const svgRef = useRef<SVGSVGElement>(null);
   const [dragVertex, setDragVertex] = useState<{ roomId: string; vertexIdx: number } | null>(null);
   const [polyPoints, setPolyPoints] = useState<Point2D[]>([]);
+  const [polyCurveCtrl, setPolyCurveCtrl] = useState<Point2D | null>(null);
+  const [roomEdgeMode, setRoomEdgeMode] = useState<'straight' | 'curved'>('straight');
   const [hoverPt, setHoverPt] = useState<Point2D | null>(null);
   const [wallDrawStart, setWallDrawStart] = useState<Point2D | null>(null);
+  const [wallDrawEnd, setWallDrawEnd] = useState<Point2D | null>(null);
+  const [wallDrawMode, setWallDrawMode] = useState<'straight' | 'curved'>('straight');
   const [measurePts, setMeasurePts] = useState<{ a: Point2D; b: Point2D | null } | null>(null);
 
   // Keyboard shortcuts
@@ -171,25 +196,68 @@ export const FloorPlanEditorPage: React.FC<{
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       const k = e.key.toLowerCase();
-      if (k === 'v') setTool('select');
+      if ((e.ctrlKey || e.metaKey) && k === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          redoFloorPlan();
+        } else if (polyCurveCtrl) {
+          setPolyCurveCtrl(null);
+        } else if (polyPoints.length > 0) {
+          setPolyPoints((pts) => pts.slice(0, -1));
+        } else if (wallDrawEnd) {
+          setWallDrawEnd(null);
+        } else if (wallDrawStart) {
+          setWallDrawStart(null);
+        } else {
+          undoFloorPlan();
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && k === 'y') {
+        e.preventDefault();
+        redoFloorPlan();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (k === 'escape') {
+        setWallDrawStart(null);
+        setWallDrawEnd(null);
+        setPolyCurveCtrl(null);
+        setPolyPoints([]);
+        setMeasurePts(null);
+      } else if (k === 'v') setTool('select');
       else if (k === 'h') setTool('pan');
-      else if (k === 'r') { setTool('draw_room'); setPolyPoints([]); }
-      else if (k === 'w') { setTool('add_wall'); setWallDrawStart(null); }
+      else if (k === 'r') { setTool('draw_room'); setPolyPoints([]); setPolyCurveCtrl(null); }
+      else if (k === 'w') { setTool('add_wall'); setWallDrawStart(null); setWallDrawEnd(null); }
+      else if (k === 'c') {
+        if (tool === 'draw_room') {
+          setRoomEdgeMode((m) => (m === 'straight' ? 'curved' : 'straight'));
+          setPolyCurveCtrl(null);
+        } else {
+          setTool('add_wall');
+          setWallDrawMode((m) => (m === 'straight' ? 'curved' : 'straight'));
+          setWallDrawStart(null);
+          setWallDrawEnd(null);
+        }
+      }
       else if (k === 'm') { setTool('measure'); setMeasurePts(null); }
       else if (k === 'd') setTool('add_door');
       else if (k === 'n') setTool('add_window');
+      else if (k === 'l') setTool('add_sliding_door');
       else if (k === 's') setTool('add_stair');
       else if (k === 'e') setTool('erase');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [tool, polyCurveCtrl, polyPoints.length, wallDrawEnd, wallDrawStart, undoFloorPlan, redoFloorPlan]);
 
   const viewBounds = useMemo(() => {
-    if (floorPlan.sourceImageWidth && floorPlan.sourceImageHeight && floorPlan.pixelsPerMeter) {
+    const imgW = floorPlan.sourceImageWidth ?? floorPlan.originalImageWidth;
+    const imgH = floorPlan.sourceImageHeight ?? floorPlan.originalImageHeight;
+    if (imgW && imgH && floorPlan.pixelsPerMeter) {
       return {
-        widthM: floorPlan.sourceImageWidth / floorPlan.pixelsPerMeter,
-        heightM: floorPlan.sourceImageHeight / floorPlan.pixelsPerMeter,
+        widthM: imgW / floorPlan.pixelsPerMeter,
+        heightM: imgH / floorPlan.pixelsPerMeter,
       };
     }
     const pts: Point2D[] = [
@@ -204,9 +272,12 @@ export const FloorPlanEditorPage: React.FC<{
     };
   }, [floorPlan]);
 
-  const snapToArchitecture = (raw: Point2D): Point2D => {
-    const snapTol = 0.25;
-    let best: Point2D = [Math.round(raw[0] * 10) / 10, Math.round(raw[1] * 10) / 10];
+  const snapToArchitecture = (raw: Point2D, disableEndpointSnap = false): Point2D => {
+    const exactPt: Point2D = [Math.round(raw[0] * 100) / 100, Math.round(raw[1] * 100) / 100];
+    if (disableEndpointSnap) return exactPt;
+
+    const snapTol = 0.1;
+    let best: Point2D = exactPt;
     let bestDist = snapTol;
 
     for (const w of floorPlan.walls) {
@@ -221,9 +292,18 @@ export const FloorPlanEditorPage: React.FC<{
     return best;
   };
 
-  const toMeters = (clientX: number, clientY: number): Point2D => {
+  const toMeters = (clientX: number, clientY: number, disableEndpointSnap = false): Point2D => {
     const svg = svgRef.current;
     if (!svg) return [0, 0];
+    const ctm = svg.getScreenCTM();
+    if (ctm) {
+      const svgPt = svg.createSVGPoint();
+      svgPt.x = clientX;
+      svgPt.y = clientY;
+      const local = svgPt.matrixTransform(ctm.inverse());
+      const raw: Point2D = [Math.max(0, local.x / PX_PER_METER), Math.max(0, local.y / PX_PER_METER)];
+      return snapToArchitecture(raw, disableEndpointSnap);
+    }
     const rect = svg.getBoundingClientRect();
     const raw = clientToWorldMeters({
       clientX,
@@ -234,7 +314,7 @@ export const FloorPlanEditorPage: React.FC<{
       svgPxPerMeter: PX_PER_METER,
       panZoom: { zoom, panX: pan.x, panY: pan.y },
     });
-    return snapToArchitecture(raw);
+    return snapToArchitecture(raw, disableEndpointSnap);
   };
 
   const finalizePolygonRoom = (pts: Point2D[]) => {
@@ -294,7 +374,7 @@ export const FloorPlanEditorPage: React.FC<{
       return;
     }
 
-    const pt = toMeters(e.clientX, e.clientY);
+    const pt = toMeters(e.clientX, e.clientY, e.shiftKey);
 
     if (tool === 'measure') {
       if (!measurePts || measurePts.b !== null) {
@@ -309,30 +389,82 @@ export const FloorPlanEditorPage: React.FC<{
       if (polyPoints.length >= 3) {
         const dStart = Math.hypot(pt[0] - polyPoints[0][0], pt[1] - polyPoints[0][1]);
         if (dStart <= 0.35) {
-          finalizePolygonRoom(polyPoints);
+          if (polyCurveCtrl) {
+            const arc = sampleQuadraticBezier(polyPoints[polyPoints.length - 1], polyCurveCtrl, polyPoints[0], 8);
+            finalizePolygonRoom([...polyPoints, ...arc.slice(1, -1)]);
+            setPolyCurveCtrl(null);
+          } else {
+            finalizePolygonRoom(polyPoints);
+          }
           return;
         }
       }
-      setPolyPoints([...polyPoints, pt]);
-    } else if (tool === 'add_wall') {
-      if (!wallDrawStart) {
-        setWallDrawStart(pt);
-      } else {
-        const len = Math.hypot(pt[0] - wallDrawStart[0], pt[1] - wallDrawStart[1]);
-        if (len >= 0.4) {
-          const newWall: WallData = {
-            id: `wall_manual_${Date.now()}`,
-            start: wallDrawStart,
-            end: pt,
-            thickness: wallTypeToAdd === 'exterior' ? 0.22 : 0.14,
-            height: floorPlan.ceilingHeight,
-            type: wallTypeToAdd,
-            source: 'manual',
-          };
-          addWall(newWall);
-          setSelectedWallId(newWall.id);
+      if (roomEdgeMode === 'curved' && polyPoints.length >= 1) {
+        if (!polyCurveCtrl) {
+          setPolyCurveCtrl(pt);
+        } else {
+          const arc = sampleQuadraticBezier(polyPoints[polyPoints.length - 1], polyCurveCtrl, pt, 8);
+          setPolyPoints([...polyPoints, ...arc.slice(1)]);
+          setPolyCurveCtrl(null);
         }
-        setWallDrawStart(null);
+      } else {
+        setPolyPoints([...polyPoints, pt]);
+      }
+    } else if (tool === 'add_wall') {
+      if (wallDrawMode === 'straight') {
+        if (!wallDrawStart) {
+          setWallDrawStart(pt);
+          setWallDrawEnd(null);
+        } else {
+          const len = Math.hypot(pt[0] - wallDrawStart[0], pt[1] - wallDrawStart[1]);
+          if (len >= 0.3) {
+            const newWall: WallData = {
+              id: `wall_manual_${Date.now()}`,
+              start: wallDrawStart,
+              end: pt,
+              thickness: wallTypeToAdd === 'exterior' ? 0.22 : 0.14,
+              height: floorPlan.ceilingHeight,
+              type: wallTypeToAdd,
+              source: 'manual',
+            };
+            addWall(newWall);
+            setSelectedWallId(newWall.id);
+          }
+          setWallDrawStart(null);
+          setWallDrawEnd(null);
+        }
+      } else {
+        if (!wallDrawStart) {
+          setWallDrawStart(pt);
+          setWallDrawEnd(null);
+        } else if (!wallDrawEnd) {
+          if (Math.hypot(pt[0] - wallDrawStart[0], pt[1] - wallDrawStart[1]) >= 0.3) {
+            setWallDrawEnd(pt);
+          }
+        } else {
+          const arcPts = sampleQuadraticBezier(wallDrawStart, pt, wallDrawEnd, 10);
+          const ts = Date.now();
+          let firstId = '';
+          for (let i = 0; i < arcPts.length - 1; i++) {
+            const sPt = arcPts[i];
+            const ePt = arcPts[i + 1];
+            if (Math.hypot(ePt[0] - sPt[0], ePt[1] - sPt[1]) < 0.08) continue;
+            const segWall: WallData = {
+              id: `wall_curve_${ts}_${i}`,
+              start: sPt,
+              end: ePt,
+              thickness: wallTypeToAdd === 'exterior' ? 0.22 : 0.14,
+              height: floorPlan.ceilingHeight,
+              type: wallTypeToAdd,
+              source: 'manual',
+            };
+            if (!firstId) firstId = segWall.id;
+            addWall(segWall);
+          }
+          if (firstId) setSelectedWallId(firstId);
+          setWallDrawStart(null);
+          setWallDrawEnd(null);
+        }
       }
     } else if (tool === 'add_stair') {
       const wM = 1.1;
@@ -359,10 +491,15 @@ export const FloorPlanEditorPage: React.FC<{
         source: 'manual',
       };
       addStaircase(newStair);
+      setSelectedStairId(newStair.id);
+      setSelectedRoomId('');
+      setSelectedWallId('');
+      setSelectedOpeningId('');
     } else if (tool === 'select') {
       setSelectedRoomId('');
       setSelectedWallId('');
       setSelectedOpeningId('');
+      setSelectedStairId('');
     }
   };
 
@@ -382,10 +519,14 @@ export const FloorPlanEditorPage: React.FC<{
     const pt = toMeters(e.clientX, e.clientY);
     setHoverPt(pt);
     if (dragVertex) {
-      updateRoom(dragVertex.roomId, (room) => {
-        const nextPoly = room.polygon.map((p, idx) => (idx === dragVertex.vertexIdx ? pt : p));
-        return { ...room, polygon: nextPoly, source: 'edited', uncertain: false };
-      });
+      updateRoom(
+        dragVertex.roomId,
+        (room) => {
+          const nextPoly = room.polygon.map((p, idx) => (idx === dragVertex.vertexIdx ? pt : p));
+          return { ...room, polygon: nextPoly, source: 'edited', uncertain: false };
+        },
+        false
+      );
     }
   };
 
@@ -401,7 +542,7 @@ export const FloorPlanEditorPage: React.FC<{
       if (selectedWallId === wall.id) setSelectedWallId('');
       return;
     }
-    if (tool === 'add_door' || tool === 'add_window') {
+    if (tool === 'add_door' || tool === 'add_window' || tool === 'add_sliding_door') {
       const pt = toMeters(e.clientX, e.clientY);
       const dx = wall.end[0] - wall.start[0];
       const dz = wall.end[1] - wall.start[1];
@@ -411,14 +552,18 @@ export const FloorPlanEditorPage: React.FC<{
         0.15,
         Math.min(0.85, ((pt[0] - wall.start[0]) * dx + (pt[1] - wall.start[1]) * dz) / (len * len))
       );
+      const isSlider = tool === 'add_sliding_door';
+      const isWin = tool === 'add_window';
       addOpening({
         id: `op_${Date.now()}`,
-        type: tool === 'add_door' ? 'door' : 'window',
+        type: isSlider ? 'sliding_door' : isWin ? 'window' : 'door',
         wallId: wall.id,
         offsetMeters: Number((t * len).toFixed(2)),
-        width: tool === 'add_door' ? 0.95 : 1.5,
-        height: tool === 'add_door' ? 2.1 : 1.3,
-        sillHeight: tool === 'add_door' ? 0 : 0.9,
+        width: isSlider ? 1.8 : isWin ? 1.5 : 0.95,
+        height: isSlider ? 2.15 : isWin ? 1.3 : 2.1,
+        sillHeight: isWin ? 0.9 : 0,
+        panelCount: isSlider ? 2 : undefined,
+        slidingDirection: isSlider ? 'center' : undefined,
         source: 'manual',
       });
       return;
@@ -476,11 +621,19 @@ export const FloorPlanEditorPage: React.FC<{
 
   const livePolyPreview = useMemo(() => {
     if (polyPoints.length === 0) return null;
-    const pts = hoverPt ? [...polyPoints, hoverPt] : polyPoints;
+    let pts = polyPoints;
+    if (hoverPt) {
+      if (polyCurveCtrl) {
+        const arc = sampleQuadraticBezier(polyPoints[polyPoints.length - 1], polyCurveCtrl, hoverPt, 8);
+        pts = [...polyPoints, ...arc.slice(1)];
+      } else {
+        pts = [...polyPoints, hoverPt];
+      }
+    }
     const invalid = hasSelfIntersection(pts);
     const area = pts.length >= 3 ? computePolygonArea(pts) : 0;
     return { pts, invalid, area };
-  }, [polyPoints, hoverPt]);
+  }, [polyPoints, polyCurveCtrl, hoverPt]);
 
   // Validation metrics
   const verifiedRoomsCount = floorPlan.rooms.filter((r) => !r.uncertain && !hasSelfIntersection(r.polygon)).length;
@@ -512,7 +665,29 @@ export const FloorPlanEditorPage: React.FC<{
         </svg>
       ),
     },
-    { id: 'add_stair', label: 'Add Staircase', shortcut: 'S', icon: <Footprints className="w-4 h-4" /> },
+    {
+      id: 'add_sliding_door',
+      label: 'Place Slider',
+      shortcut: 'L',
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="3" y="4" width="18" height="16" rx="1" />
+          <line x1="12" y1="4" x2="12" y2="20" />
+          <polyline points="8 9 5 12 8 15" />
+          <polyline points="16 9 19 12 16 15" />
+        </svg>
+      ),
+    },
+    {
+      id: 'add_stair',
+      label: 'Add Stairs',
+      shortcut: 'S',
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+          <polyline points="4 19 9 19 9 15 14 15 14 11 19 11 19 6" />
+        </svg>
+      ),
+    },
     { id: 'erase', label: 'Erase', shortcut: 'E', icon: <Eraser className="w-4 h-4" /> },
   ];
 
@@ -600,6 +775,48 @@ export const FloorPlanEditorPage: React.FC<{
           <div className="w-6 h-px bg-[#E3E5E0] my-1.5" />
 
           <button
+            onClick={() => {
+              if (tool === 'draw_room') {
+                setRoomEdgeMode((m) => (m === 'straight' ? 'curved' : 'straight'));
+                setPolyCurveCtrl(null);
+              } else {
+                setTool('add_wall');
+                setWallDrawMode((m) => (m === 'straight' ? 'curved' : 'straight'));
+                setWallDrawStart(null);
+                setWallDrawEnd(null);
+              }
+            }}
+            title="Toggle Curved Wall / Curved Space Edge (C)"
+            className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              (tool === 'add_wall' && wallDrawMode === 'curved') ||
+              (tool === 'draw_room' && roomEdgeMode === 'curved')
+                ? 'bg-[#7C3AED] text-white shadow-xs'
+                : 'text-[#78827D] hover:text-[#202A2A] hover:bg-[#F4F3EE]'
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M4 18 Q 12 4 20 18" strokeLinecap="round" />
+              <circle cx="4" cy="18" r="1.5" fill="currentColor" />
+              <circle cx="20" cy="18" r="1.5" fill="currentColor" />
+            </svg>
+          </button>
+
+          <button
+            onClick={() => {
+              if (polyCurveCtrl) setPolyCurveCtrl(null);
+              else if (polyPoints.length > 0) setPolyPoints((pts) => pts.slice(0, -1));
+              else if (wallDrawEnd) setWallDrawEnd(null);
+              else if (wallDrawStart) setWallDrawStart(null);
+              else undoFloorPlan();
+            }}
+            disabled={!canUndoFloorPlan && polyPoints.length === 0 && !polyCurveCtrl && !wallDrawStart && !wallDrawEnd}
+            title="Undo (Ctrl+Z)"
+            className="w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer text-[#78827D] hover:text-[#202A2A] hover:bg-[#F4F3EE] disabled:opacity-35 disabled:cursor-not-allowed"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+
+          <button
             onClick={() => setShowGrid(!showGrid)}
             title="Toggle Architectural Grid"
             className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
@@ -676,9 +893,19 @@ export const FloorPlanEditorPage: React.FC<{
         {/* Center Hero Blueprint Canvas */}
         <main className="flex-1 relative bg-[#F4F3EE] overflow-hidden flex flex-col">
           {/* Subtle Top Floating Tool Context / Summary Strip */}
-          {analysisSummary && (
+          {(analysisSummary || tool === 'add_wall' || tool === 'draw_room') && (
             <div className="px-4 py-1.5 bg-white/85 backdrop-blur-xs border-b border-[#E3E5E0] text-[11px] text-[#78827D] flex items-center justify-between gap-2">
-              <span className="truncate">{analysisSummary}</span>
+              <span className="truncate">
+                {tool === 'add_wall'
+                  ? wallDrawMode === 'curved'
+                    ? 'Curved Wall: Click Start, Click End, then Click Curve Bend (Esc to cancel)'
+                    : 'Wall: Click Start and End (Hold Shift for no snap)'
+                  : tool === 'draw_room'
+                    ? roomEdgeMode === 'curved'
+                      ? 'Curved Space Edge: Click Curve Control Point, then Next Corner'
+                      : 'Draw Space: Click corners, click first point to close'
+                    : analysisSummary}
+              </span>
               {tool === 'add_wall' && (
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className="text-[#202A2A]">Wall Type:</span>
@@ -695,10 +922,44 @@ export const FloorPlanEditorPage: React.FC<{
                       {t}
                     </button>
                   ))}
+                  <span className="text-[#D4D6D0]">|</span>
+                  {(['straight', 'curved'] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => {
+                        setWallDrawMode(m);
+                        setWallDrawStart(null);
+                        setWallDrawEnd(null);
+                      }}
+                      className={`px-2 py-0.5 rounded text-[10px] capitalize border cursor-pointer ${
+                        wallDrawMode === m
+                          ? 'bg-[#7C3AED] text-white border-[#7C3AED]'
+                          : 'bg-white text-[#78827D] border-[#E3E5E0]'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
                 </div>
               )}
               {tool === 'draw_room' && (
                 <div className="flex items-center gap-2 shrink-0">
+                  {(['straight', 'curved'] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => {
+                        setRoomEdgeMode(m);
+                        setPolyCurveCtrl(null);
+                      }}
+                      className={`px-2 py-0.5 rounded text-[10px] capitalize border cursor-pointer ${
+                        roomEdgeMode === m
+                          ? 'bg-[#7C3AED] text-white border-[#7C3AED]'
+                          : 'bg-white text-[#78827D] border-[#E3E5E0]'
+                      }`}
+                    >
+                      {m === 'curved' ? 'Curved Edge' : 'Straight'}
+                    </button>
+                  ))}
                   <label className="flex items-center gap-1 cursor-pointer text-[#202A2A]">
                     <input
                       type="checkbox"
@@ -710,7 +971,10 @@ export const FloorPlanEditorPage: React.FC<{
                   </label>
                   {polyPoints.length >= 3 && (
                     <button
-                      onClick={() => finalizePolygonRoom(polyPoints)}
+                      onClick={() => {
+                        setPolyCurveCtrl(null);
+                        finalizePolygonRoom(polyPoints);
+                      }}
                       className="px-2.5 py-0.5 rounded bg-[#7C3AED] text-white text-[10px] font-medium cursor-pointer"
                     >
                       Close Polygon
@@ -937,6 +1201,7 @@ export const FloorPlanEditorPage: React.FC<{
                             className="cursor-move"
                             onPointerDown={(e) => {
                               e.stopPropagation();
+                              pushFloorPlanHistory();
                               setDragVertex({ roomId: room.id, vertexIdx: idx });
                             }}
                           />
@@ -1152,6 +1417,16 @@ export const FloorPlanEditorPage: React.FC<{
                         strokeWidth={1.8}
                       />
                     ))}
+                    {polyCurveCtrl && (
+                      <circle
+                        cx={polyCurveCtrl[0] * PX_PER_METER}
+                        cy={polyCurveCtrl[1] * PX_PER_METER}
+                        r={4.5}
+                        fill="#F59E0B"
+                        stroke="#FFFFFF"
+                        strokeWidth={1.5}
+                      />
+                    )}
                     {hoverPt && livePolyPreview.area > 0 && (
                       <text
                         x={hoverPt[0] * PX_PER_METER + 10}
@@ -1166,16 +1441,33 @@ export const FloorPlanEditorPage: React.FC<{
 
                 {/* Live Add Wall Preview */}
                 {tool === 'add_wall' && wallDrawStart && hoverPt && (
-                  <line
-                    x1={wallDrawStart[0] * PX_PER_METER}
-                    y1={wallDrawStart[1] * PX_PER_METER}
-                    x2={hoverPt[0] * PX_PER_METER}
-                    y2={hoverPt[1] * PX_PER_METER}
-                    stroke={PALETTE.manualPurple}
-                    strokeWidth={5}
-                    strokeDasharray="4 3"
-                    className="pointer-events-none"
-                  />
+                  wallDrawMode === 'curved' && wallDrawEnd ? (
+                    <g className="pointer-events-none">
+                      <path
+                        d={`M ${wallDrawStart[0] * PX_PER_METER} ${wallDrawStart[1] * PX_PER_METER} Q ${hoverPt[0] * PX_PER_METER} ${hoverPt[1] * PX_PER_METER} ${wallDrawEnd[0] * PX_PER_METER} ${wallDrawEnd[1] * PX_PER_METER}`}
+                        fill="none"
+                        stroke={PALETTE.manualPurple}
+                        strokeWidth={5}
+                        strokeDasharray="4 3"
+                      />
+                      <circle cx={wallDrawStart[0] * PX_PER_METER} cy={wallDrawStart[1] * PX_PER_METER} r={4} fill={PALETTE.manualPurple} />
+                      <circle cx={wallDrawEnd[0] * PX_PER_METER} cy={wallDrawEnd[1] * PX_PER_METER} r={4} fill={PALETTE.manualPurple} />
+                      <circle cx={hoverPt[0] * PX_PER_METER} cy={hoverPt[1] * PX_PER_METER} r={4.5} fill="#F59E0B" />
+                    </g>
+                  ) : (
+                    <g className="pointer-events-none">
+                      <line
+                        x1={wallDrawStart[0] * PX_PER_METER}
+                        y1={wallDrawStart[1] * PX_PER_METER}
+                        x2={hoverPt[0] * PX_PER_METER}
+                        y2={hoverPt[1] * PX_PER_METER}
+                        stroke={PALETTE.manualPurple}
+                        strokeWidth={5}
+                        strokeDasharray="4 3"
+                      />
+                      <circle cx={wallDrawStart[0] * PX_PER_METER} cy={wallDrawStart[1] * PX_PER_METER} r={4} fill={PALETTE.manualPurple} />
+                    </g>
+                  )
                 )}
               </svg>
             </div>
@@ -1797,6 +2089,90 @@ export const FloorPlanEditorPage: React.FC<{
                     className="w-full px-2.5 py-1.5 text-xs font-mono-tech border border-[#E3E5E0] rounded-md bg-[#F4F3EE]"
                   />
                 </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-[#78827D] mb-1">Width (m)</label>
+                    <input
+                      type="number"
+                      min={0.6}
+                      max={6}
+                      step={0.1}
+                      value={selectedStair.width}
+                      onChange={(e) => {
+                        const nextW = Math.max(0.6, Math.min(6, Number(e.target.value) || 1.1));
+                        updateStaircase(selectedStair.id, (st) => {
+                          const b = computePolygonBounds(st.polygon);
+                          const cx = b.minX + b.width / 2;
+                          const cz = b.minY + b.length / 2;
+                          return {
+                            ...st,
+                            width: Number(nextW.toFixed(2)),
+                            polygon: [
+                              [Number((cx - nextW / 2).toFixed(2)), Number((cz - st.length / 2).toFixed(2))],
+                              [Number((cx + nextW / 2).toFixed(2)), Number((cz - st.length / 2).toFixed(2))],
+                              [Number((cx + nextW / 2).toFixed(2)), Number((cz + st.length / 2).toFixed(2))],
+                              [Number((cx - nextW / 2).toFixed(2)), Number((cz + st.length / 2).toFixed(2))],
+                            ],
+                            source: 'edited',
+                          };
+                        });
+                      }}
+                      className="w-full px-2 py-1.5 text-xs font-mono-tech border border-[#E3E5E0] rounded-md bg-[#F4F3EE]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#78827D] mb-1">Length (m)</label>
+                    <input
+                      type="number"
+                      min={1.0}
+                      max={15}
+                      step={0.2}
+                      value={selectedStair.length}
+                      onChange={(e) => {
+                        const nextL = Math.max(1.0, Math.min(15, Number(e.target.value) || 3.0));
+                        updateStaircase(selectedStair.id, (st) => {
+                          const b = computePolygonBounds(st.polygon);
+                          const cx = b.minX + b.width / 2;
+                          const cz = b.minY + b.length / 2;
+                          return {
+                            ...st,
+                            length: Number(nextL.toFixed(2)),
+                            treadDepth: Number((nextL / Math.max(4, st.stepCount)).toFixed(3)),
+                            polygon: [
+                              [Number((cx - st.width / 2).toFixed(2)), Number((cz - nextL / 2).toFixed(2))],
+                              [Number((cx + st.width / 2).toFixed(2)), Number((cz - nextL / 2).toFixed(2))],
+                              [Number((cx + st.width / 2).toFixed(2)), Number((cz + nextL / 2).toFixed(2))],
+                              [Number((cx - st.width / 2).toFixed(2)), Number((cz + nextL / 2).toFixed(2))],
+                            ],
+                            source: 'edited',
+                          };
+                        });
+                      }}
+                      className="w-full px-2 py-1.5 text-xs font-mono-tech border border-[#E3E5E0] rounded-md bg-[#F4F3EE]"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[#78827D] mb-1">Steps</label>
+                  <input
+                    type="number"
+                    min={4}
+                    max={30}
+                    step={1}
+                    value={selectedStair.stepCount}
+                    onChange={(e) => {
+                      const nextSteps = Math.max(4, Math.min(30, Math.round(Number(e.target.value) || 12)));
+                      updateStaircase(selectedStair.id, (st) => ({
+                        ...st,
+                        stepCount: nextSteps,
+                        treadDepth: Number((st.length / nextSteps).toFixed(3)),
+                        riserHeight: Number((st.totalRise / nextSteps).toFixed(3)),
+                        source: 'edited',
+                      }));
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono-tech border border-[#E3E5E0] rounded-md bg-[#F4F3EE]"
+                  />
+                </div>
                 <button
                   onClick={() => {
                     deleteStaircase(selectedStair.id);
@@ -1827,35 +2203,107 @@ export const FloorPlanEditorPage: React.FC<{
               <div className="space-y-1.5">
                 {floorPlan.rooms.map((room) => {
                   const active = selectedRoomId === room.id;
+                  const isEditingName = editingRoomNameId === room.id;
                   const statusDot = room.uncertain
                     ? PALETTE.uncertainAmber
                     : room.source !== 'auto'
                     ? PALETTE.manualPurple
                     : PALETTE.verifiedWall;
+                  const commitRename = () => {
+                    const trimmed = editingRoomNameDraft.trim();
+                    if (trimmed && trimmed !== room.name) {
+                      updateRoom(room.id, (r) => ({
+                        ...r,
+                        name: trimmed,
+                        source: r.source === 'auto' ? 'edited' : r.source,
+                      }));
+                    }
+                    setEditingRoomNameId(null);
+                  };
                   return (
-                    <button
+                    <div
                       key={room.id}
                       onClick={() => focusRoomOnCanvas(room)}
-                      className={`w-full text-left px-2.5 py-2 rounded-lg border transition-all cursor-pointer ${
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !isEditingName) focusRoomOnCanvas(room);
+                      }}
+                      className={`group w-full text-left px-2.5 py-2 rounded-lg border transition-all cursor-pointer ${
                         active
                           ? 'border-[#3978D5] bg-[#3978D5]/6'
                           : 'border-[#E3E5E0] bg-white hover:bg-[#F4F3EE]/60'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-[#202A2A] flex items-center gap-1.5 truncate">
+                        <span className="text-xs font-medium text-[#202A2A] flex items-center gap-1.5 min-w-0 flex-1">
                           <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: statusDot }} />
-                          <span className="truncate">{room.name}</span>
+                          {isEditingName ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingRoomNameDraft}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => setEditingRoomNameDraft(e.target.value)}
+                              onBlur={commitRename}
+                              onKeyDown={(e) => {
+                                e.stopPropagation();
+                                if (e.key === 'Enter') commitRename();
+                                if (e.key === 'Escape') setEditingRoomNameId(null);
+                              }}
+                              className="w-full px-1.5 py-0.5 text-xs bg-white border border-[#3978D5] rounded text-[#202A2A] focus:outline-none"
+                            />
+                          ) : (
+                            <span
+                              className="truncate"
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                setEditingRoomNameId(room.id);
+                                setEditingRoomNameDraft(room.name);
+                              }}
+                              title="Double-click or click pencil to rename"
+                            >
+                              {room.name}
+                            </span>
+                          )}
                         </span>
-                        <span className="text-[11px] font-mono-tech text-[#78827D] shrink-0">
-                          {formatArea(room.areaSqM, displayUnit)}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isEditingName ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                commitRename();
+                              }}
+                              className="p-0.5 rounded text-[#2C9B70] hover:bg-[#2C9B70]/10 cursor-pointer"
+                              title="Save name"
+                            >
+                              <Check className="w-3 h-3" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingRoomNameId(room.id);
+                                setEditingRoomNameDraft(room.name);
+                              }}
+                              className="p-0.5 rounded text-[#78827D] opacity-60 group-hover:opacity-100 hover:text-[#202A2A] hover:bg-black/5 cursor-pointer"
+                              title="Rename space"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          )}
+                          <span className="text-[11px] font-mono-tech text-[#78827D]">
+                            {formatArea(room.areaSqM, displayUnit)}
+                          </span>
+                        </div>
                       </div>
                       <div className="flex items-center justify-between mt-1 text-[10px] text-[#78827D]">
                         <span className="capitalize">{room.category}</span>
                         <span>{room.spaceType === 'open' ? 'Open Space' : 'Enclosed'}</span>
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

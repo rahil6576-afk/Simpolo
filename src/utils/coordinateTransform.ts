@@ -52,11 +52,17 @@ export function clientToWorldMeters(options: {
   const panX = panZoom?.panX ?? 0;
   const panY = panZoom?.panY ?? 0;
 
-  const normX = (clientX - rect.left) / Math.max(1, rect.width);
-  const normY = (clientY - rect.top) / Math.max(1, rect.height);
+  const normZoom = Math.max(0.01, zoom);
+  const vbW = viewBoxWidth / normZoom;
+  const vbH = viewBoxHeight / normZoom;
 
-  const vbX = panX + normX * (viewBoxWidth / zoom);
-  const vbY = panY + normY * (viewBoxHeight / zoom);
+  // Account for SVG preserveAspectRatio="xMidYMid meet" letterboxing inside rect
+  const scale = Math.min(rect.width / Math.max(1e-6, vbW), rect.height / Math.max(1e-6, vbH));
+  const offsetX = (rect.width - vbW * scale) * 0.5;
+  const offsetY = (rect.height - vbH * scale) * 0.5;
+
+  const vbX = panX + (clientX - rect.left - offsetX) / Math.max(1e-6, scale);
+  const vbY = panY + (clientY - rect.top - offsetY) / Math.max(1e-6, scale);
 
   return [
     Math.max(0, vbX / svgPxPerMeter),

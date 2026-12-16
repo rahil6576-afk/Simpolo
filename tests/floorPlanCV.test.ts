@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseDimensionText, isRoomKeyword } from '../src/engine/cv/ocrService.ts';
+import {
+  formatCanonicalRoomLabel,
+  groupNearbyOcrDetections,
+  isCommercialUnitCode,
+  isRoomKeyword,
+  parseDimensionText,
+} from '../src/engine/cv/ocrService.ts';
 import { classifyArchitecturalPlan } from '../src/engine/cv/planClassifier.ts';
 import { inferCategoryFromLabel, reconstructRoomPolygons } from '../src/engine/cv/roomReconstruction.ts';
 import { classifyOpenings } from '../src/engine/cv/slidingDoorDetector.ts';
@@ -11,6 +17,7 @@ import { isOutdoorSiteCategory } from '../src/types/index.ts';
 import { DEMO_APARTMENT, DEMO_DEFAULT_ASSIGNMENTS } from '../src/data/demoApartment.ts';
 import { validateRoomSynchronization } from '../src/engine/geometry/roomSyncValidation.ts';
 import { buildRoomFloorGeometry, buildWallGeometry } from '../src/engine/geometry/houseGeometryBuilder.ts';
+import { getDisplayRoomName } from '../src/utils/roomNaming.ts';
 import { buildWallGraph } from '../src/engine/cv/wallGraph.ts';
 import { evaluateRecognitionQuality } from '../src/engine/cv/evaluationMetrics.ts';
 import { computeInteriorLabelPoint, isPointInPolygon2D } from '../src/utils/geometry2d.ts';
@@ -502,4 +509,145 @@ test('preserves interior half-wall piers without merging across wide open bays',
   );
   assert.equal(interiorVertPiers.length, 2, 'Expected 2 separate interior half-wall piers, not 1 merged full wall');
   assert.equal(rr.rooms.length, 1, 'Expected open-plan hall with half-wall piers to remain 1 unified space');
+});
+
+test('groups multi-line OCR labels, recognizes commercial unit codes, and blocks label snapping across walls', () => {
+  const grouped = groupNearbyOcrDetections([
+    { text: 'BED', confidence: 0.9, bbox: [100, 100, 140, 114], center: [120, 107] },
+    { text: 'ROOM', confidence: 0.92, bbox: [98, 118, 146, 132], center: [122, 125] },
+    { text: "12' x 14'", confidence: 0.95, bbox: [95, 136, 152, 150], center: [123.5, 143] },
+  ]);
+  assert.equal(grouped.length, 2, 'Expected BED + ROOM merged into 1 block while keeping dimension separate');
+  assert.equal(grouped[0].text, 'BED ROOM');
+  assert.equal(formatCanonicalRoomLabel(grouped[0].text), 'Bedroom');
+
+  assert.equal(isCommercialUnitCode('1301'), true);
+  assert.equal(isCommercialUnitCode('OFFICE-01'), true);
+  assert.equal(formatCanonicalRoomLabel('1301'), 'Unit 1301');
+  assert.equal(formatCanonicalRoomLabel('OFFICE-01'), 'Office 01');
+
+  // Verify a label sitting outside a solid wall (<=75px from room center) does NOT jump across the wall
+  const w = 300;
+  const h = 240;
+  const rgba = new Uint8ClampedArray(w * h * 4).fill(250);
+  const drawRect = (x1: number, y1: number, x2: number, y2: number, g: number) => {
+    for (let y = y1; y <= y2; y++) {
+      for (let x = x1; x <= x2; x++) {
+        const i = (y * w + x) * 4;
+        rgba[i] = g;
+        rgba[i + 1] = g;
+        rgba[i + 2] = g;
+        rgba[i + 3] = 255;
+      }
+    }
+  };
+  drawRect(80, 60, 220, 68, 85);
+  drawRect(80, 172, 220, 180, 85);
+  drawRect(80, 60, 88, 180, 85);
+  drawRect(212, 60, 220, 180, 85);
+
+  const wn = reconstructWallNetwork(rgba, w, h);
+  const rr = reconstructRoomPolygons({
+    width: w,
+    height: h,
+    mergedWalls: wn.mergedWalls,
+    bridgedOpenings: wn.bridgedOpenings,
+    cleanWallMask: wn.cleanWallMask,
+    roomLabels: [{ label: 'Bedroom', rawText: 'BEDROOM', centerX: 245, centerY: 120, confidence: 0.9 }],
+    dimensions: [],
+  });
+  assert.equal(rr.unmatchedLabels.length, 1, 'Label separated by solid wall must remain unmatched instead of jumping across');
+});
+
+test('detects vertical & L-shaped staircases, commercial bay codes, and commercial sidebar fallback names', () => {
+  const w = 360;
+  const h = 360;
+  const rgba = new Uint8ClampedArray(w * h * 4).fill(250);
+  const drawRect = (x1: number, y1: number, x2: number, y2: number, g: number) => {
+    for (let y = y1; y <= y2; y++) {
+      for (let x = x1; x <= x2; x++) {
+        const i = (y * w + x) * 4;
+        rgba[i] = g;
+        rgba[i + 1] = g;
+        rgba[i + 2] = g;
+        rgba[i + 3] = 255;
+      }
+    }
+  };
+  // Perimeter wall (sets realistic dark-wall contrast range)
+  drawRect(20, 20, 340, 28, 85);
+  drawRect(20, 332, 340, 340, 85);
+  drawRect(20, 20, 28, 340, 85);
+  drawRect(332, 20, 340, 340, 85);
+
+  // Horizontal flight (8 treads)
+  for (let s = 0; s < 8; s++) {
+    const sy = 60 + s * 10;
+    drawRect(70, sy, 125, sy + 1, 145);
+  }
+  // Adjacent vertical flight (8 treads) forming an L-shaped staircase
+  for (let s = 0; s < 8; s++) {
+    const sx = 140 + s * 10;
+    drawRect(sx, 145, sx + 1, 200, 145);
+  }
+  const wn = reconstructWallNetwork(rgba, w, h);
+  const stairs = detectStaircases({
+    neutralThinMask: wn.neutralThinMask,
+    structuralMask: wn.cleanWallMask,
+    w,
+    h,
+    pixelsPerMeter: 40,
+    ceilingHeight: 3.0,
+    floors: 2,
+    roomLabels: [],
+  });
+  assert.equal(stairs.length, 2, 'Expected 2 flights (horizontal + vertical)');
+  assert.equal(stairs[0].configuration, 'l_shaped');
+  assert.equal(stairs[0].hasLanding, true);
+
+  assert.equal(formatCanonicalRoomLabel('RECEPTION WAITING'), 'Reception / Waiting');
+  assert.equal(isCommercialUnitCode('01'), true);
+  assert.equal(formatCanonicalRoomLabel('01'), 'Bay 01');
+
+  const gardenRoom = {
+    id: 'r_garden',
+    name: 'Unlabeled Space 1',
+    category: 'garden' as const,
+    polygon: [[0, 0], [4, 0], [4, 4], [0, 4]] as [number, number][],
+    width: 4,
+    length: 4,
+    areaSqM: 16,
+    wallIds: [],
+    doorIds: [],
+    windowIds: [],
+    confidence: 0.9,
+    source: 'auto' as const,
+  };
+  assert.equal(getDisplayRoomName(gardenRoom, [gardenRoom]), 'Garden');
+});
+
+test('isolation test: preserves composite curved-corner balcony outline through 3D slab builder', () => {
+  // Manually traced 4' x 9' (1.22m x 2.74m) composite balcony: straight left/top/bottom/outer-middle + rounded upper-right & lower-right corners
+  const compositeBalcony: [number, number][] = [
+    [0.0, 0.0],
+    [0.72, 0.0],
+    [0.98, 0.06],
+    [1.14, 0.22],
+    [1.22, 0.48],
+    [1.22, 2.26],
+    [1.14, 2.52],
+    [0.98, 2.68],
+    [0.72, 2.74],
+    [0.0, 2.74],
+  ];
+  const floorGeom = buildRoomFloorGeometry(compositeBalcony);
+  const pos = floorGeom.attributes.position;
+  assert.ok(pos && pos.count >= 10, 'Expected 3D slab geometry to preserve all 10 composite vertices');
+  // Verify rounded corner vertices survive in 3D XZ coordinates (not collapsed to a 4-vertex box)
+  const xs = new Set<number>();
+  for (let i = 0; i < pos.count; i++) {
+    xs.add(Number(pos.getX(i).toFixed(2)));
+  }
+  assert.ok(xs.has(0.98) && xs.has(1.14) && xs.has(1.22), 'Expected rounded corner X coordinates preserved in 3D slab');
+  floorGeom.dispose();
 });
