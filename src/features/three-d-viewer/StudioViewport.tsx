@@ -157,8 +157,10 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
         <CameraController mobileMoveRef={mobileMoveRef} />
       </Canvas>
 
-      {/* Top Floating Camera Mode Bar */}
-      <div className="absolute top-3 left-3 z-10 flex items-center gap-1 bg-white/95 backdrop-blur-md border border-[#E3E5E0] rounded-lg px-1.5 py-1 shadow-xs">
+      {/* Top Floating Camera & Visibility Controls */}
+      <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+        {/* Top-Left Camera Mode Bar */}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1 bg-white/95 backdrop-blur-md border border-[#E3E5E0] rounded-lg px-1.5 py-1 shadow-xs">
         {CAMERA_MODES.map((item) => {
           const active = cameraMode === item.mode;
           return (
@@ -207,8 +209,8 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
         </button>
       </div>
 
-      {/* Top-Right Visibility Controls */}
-      <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
+        {/* Top-Right Visibility Controls */}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
         <button
           onClick={() => handleCaptureImage('png')}
           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[#E6E0D6] bg-white/90 text-[#1F1E1C] backdrop-blur-md hover:bg-white transition-colors cursor-pointer"
@@ -216,13 +218,6 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
         >
           <Camera className="w-3.5 h-3.5 text-[#2C9B70]" />
           <span className="hidden sm:inline">Screenshot</span>
-        </button>
-        <button
-          onClick={() => handleCaptureImage('jpeg')}
-          className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border border-[#E6E0D6] bg-white/90 text-[#1F1E1C] backdrop-blur-md hover:bg-white transition-colors cursor-pointer"
-          title="Download 3D Plan Image (JPG)"
-        >
-          <span>JPG</span>
         </button>
         <button
           onClick={() => setArchitecturalView(!architecturalView)}
@@ -287,6 +282,7 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
             <span>Restore ({hiddenWallIds.length})</span>
           </button>
         )}
+        </div>
       </div>
 
       {/* Walkthrough Hint + Guided House Tour Bar + Mobile Joystick */}

@@ -81,6 +81,11 @@ export interface RoomZone {
   name: string;
   category: RoomCategory;
   ocrText?: string;
+  ocrDimensions?: {
+    widthM: number;
+    lengthM: number;
+    rawText: string;
+  };
   position: Point2D;
   confidence: number;
 }
@@ -129,6 +134,8 @@ export interface WallData {
   source: ElementSource;
   disconnected?: boolean;
   isRailing?: boolean;
+  curved?: boolean;
+  curveControl?: Point2D;
 }
 
 export type OpeningKind =
@@ -180,6 +187,7 @@ export interface WallGraphNode {
   position: Point2D;
   connectedWallIds: string[];
   degree: number;
+  junctionType?: 'free' | 'L' | 'T' | 'X';
 }
 
 export interface WallGraphEdge {
@@ -194,6 +202,12 @@ export interface WallGraphEdge {
 export interface WallGraph {
   nodes: WallGraphNode[];
   edges: WallGraphEdge[];
+  junctionStats?: {
+    lCount: number;
+    tCount: number;
+    xCount: number;
+    freeCount: number;
+  };
 }
 export interface TopologyEdge {
   id: string;

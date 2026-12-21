@@ -29,6 +29,7 @@ import {
 import { StudioHeader } from '../../components/StudioHeader';
 import { PipelineDebugModal } from '../debug/PipelineDebugModal';
 import { validateFloorCoverage } from '../../engine/cv/floorCoverageValidation';
+import { validateArchitecturalTopology } from '../../engine/understanding/topologyValidation';
 import { getTileById } from '../../data/tileCatalog';
 import { getTileThumbnailDataUrl } from '../../engine/materials/tileTextureEngine';
 import { useAppStore } from '../../store/useAppStore';
@@ -141,7 +142,7 @@ export const FloorPlanEditorPage: React.FC<{
   const [editingRoomNameDraft, setEditingRoomNameDraft] = useState<string>('');
   const [mergeTargetId, setMergeTargetId] = useState<string>('');
   const [autoWallsForRoom, setAutoWallsForRoom] = useState<boolean>(true);
-  const [wallTypeToAdd, setWallTypeToAdd] = useState<'exterior' | 'interior'>('interior');
+  const [wallTypeToAdd, setWallTypeToAdd] = useState<'exterior' | 'interior' | 'glass'>('interior');
 
   // Layer Visibility
   const [showGrid, setShowGrid] = useState(true);
@@ -229,6 +230,7 @@ export const FloorPlanEditorPage: React.FC<{
       else if (k === 'h') setTool('pan');
       else if (k === 'r') { setTool('draw_room'); setPolyPoints([]); setPolyCurveCtrl(null); }
       else if (k === 'w') { setTool('add_wall'); setWallDrawStart(null); setWallDrawEnd(null); }
+      else if (k === 'g') { setTool('add_wall'); setWallTypeToAdd('glass'); setWallDrawStart(null); setWallDrawEnd(null); }
       else if (k === 'c') {
         if (tool === 'draw_room') {
           setRoomEdgeMode((m) => (m === 'straight' ? 'curved' : 'straight'));
@@ -422,9 +424,10 @@ export const FloorPlanEditorPage: React.FC<{
               id: `wall_manual_${Date.now()}`,
               start: wallDrawStart,
               end: pt,
-              thickness: wallTypeToAdd === 'exterior' ? 0.22 : 0.14,
-              height: floorPlan.ceilingHeight,
-              type: wallTypeToAdd,
+              thickness: wallTypeToAdd === 'glass' ? 0.06 : wallTypeToAdd === 'exterior' ? 0.22 : 0.14,
+              height: wallTypeToAdd === 'glass' ? 1.05 : floorPlan.ceilingHeight,
+              type: wallTypeToAdd === 'exterior' ? 'exterior' : wallTypeToAdd === 'glass' ? 'exterior' : 'interior',
+              isRailing: wallTypeToAdd === 'glass',
               source: 'manual',
             };
             addWall(newWall);
@@ -442,20 +445,23 @@ export const FloorPlanEditorPage: React.FC<{
             setWallDrawEnd(pt);
           }
         } else {
-          const arcPts = sampleQuadraticBezier(wallDrawStart, pt, wallDrawEnd, 10);
+          const chordLen = Math.hypot(wallDrawEnd[0] - wallDrawStart[0], wallDrawEnd[1] - wallDrawStart[1]);
+          const segCount = Math.max(4, Math.min(12, Math.round(chordLen / 0.08)));
+          const arcPts = sampleQuadraticBezier(wallDrawStart, pt, wallDrawEnd, segCount);
           const ts = Date.now();
           let firstId = '';
           for (let i = 0; i < arcPts.length - 1; i++) {
             const sPt = arcPts[i];
             const ePt = arcPts[i + 1];
-            if (Math.hypot(ePt[0] - sPt[0], ePt[1] - sPt[1]) < 0.08) continue;
+            if (Math.hypot(ePt[0] - sPt[0], ePt[1] - sPt[1]) < 0.02) continue;
             const segWall: WallData = {
               id: `wall_curve_${ts}_${i}`,
               start: sPt,
               end: ePt,
-              thickness: wallTypeToAdd === 'exterior' ? 0.22 : 0.14,
-              height: floorPlan.ceilingHeight,
-              type: wallTypeToAdd,
+              thickness: wallTypeToAdd === 'glass' ? 0.06 : wallTypeToAdd === 'exterior' ? 0.22 : 0.14,
+              height: wallTypeToAdd === 'glass' ? 1.05 : floorPlan.ceilingHeight,
+              type: wallTypeToAdd === 'exterior' ? 'exterior' : wallTypeToAdd === 'glass' ? 'exterior' : 'interior',
+              isRailing: wallTypeToAdd === 'glass',
               source: 'manual',
             };
             if (!firstId) firstId = segWall.id;
@@ -641,6 +647,15 @@ export const FloorPlanEditorPage: React.FC<{
   const disconnectedWalls = floorPlan.walls.filter((w) => w.disconnected);
   const totalAreaSqM = floorPlan.rooms.reduce((s, r) => s + r.areaSqM, 0);
   const coverageReport = useMemo(() => validateFloorCoverage(floorPlan), [floorPlan]);
+  const topologyIssues = useMemo(
+    () =>
+      validateArchitecturalTopology({
+        walls: floorPlan.walls,
+        rooms: floorPlan.rooms,
+        openings: floorPlan.openings,
+      }),
+    [floorPlan.walls, floorPlan.rooms, floorPlan.openings]
+  );
 
   const selectedRoomTile = selectedRoom
     ? getTileById(surfaceAssignments[`${selectedRoom.id}::floor`]?.tileId ?? 'carrara-bianco-600x600')
@@ -773,6 +788,27 @@ export const FloorPlanEditorPage: React.FC<{
           })}
 
           <div className="w-6 h-px bg-[#E3E5E0] my-1.5" />
+
+          <button
+            onClick={() => {
+              setTool('add_wall');
+              setWallTypeToAdd((t) => (t === 'glass' ? 'interior' : 'glass'));
+              setWallDrawStart(null);
+              setWallDrawEnd(null);
+            }}
+            title="Draw Glass Slab / Railing (G) — works with Straight & Curved"
+            className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              tool === 'add_wall' && wallTypeToAdd === 'glass'
+                ? 'bg-[#0EA5E9] text-white shadow-xs'
+                : 'text-[#78827D] hover:text-[#202A2A] hover:bg-[#F4F3EE]'
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9">
+              <rect x="4" y="6" width="16" height="12" rx="1.5" />
+              <line x1="7" y1="15" x2="11" y2="9" strokeLinecap="round" />
+              <line x1="12" y1="15" x2="16" y2="9" strokeLinecap="round" />
+            </svg>
+          </button>
 
           <button
             onClick={() => {
@@ -909,17 +945,19 @@ export const FloorPlanEditorPage: React.FC<{
               {tool === 'add_wall' && (
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className="text-[#202A2A]">Wall Type:</span>
-                  {(['interior', 'exterior'] as const).map((t) => (
+                  {(['interior', 'exterior', 'glass'] as const).map((t) => (
                     <button
                       key={t}
                       onClick={() => setWallTypeToAdd(t)}
                       className={`px-2 py-0.5 rounded text-[10px] capitalize border cursor-pointer ${
                         wallTypeToAdd === t
-                          ? 'bg-[#202B30] text-white border-[#202B30]'
+                          ? t === 'glass'
+                            ? 'bg-[#0EA5E9] text-white border-[#0EA5E9]'
+                            : 'bg-[#202B30] text-white border-[#202B30]'
                           : 'bg-white text-[#78827D] border-[#E3E5E0]'
                       }`}
                     >
-                      {t}
+                      {t === 'glass' ? 'Glass Slab' : t}
                     </button>
                   ))}
                   <span className="text-[#D4D6D0]">|</span>
@@ -1214,7 +1252,9 @@ export const FloorPlanEditorPage: React.FC<{
                 {showWallsLayer &&
                   floorPlan.walls.map((wall) => {
                     const isSel = wall.id === selectedWallId;
-                    const wallColor = wall.disconnected
+                    const wallColor = wall.isRailing
+                      ? '#0EA5E9'
+                      : wall.disconnected
                       ? PALETTE.errorRed
                       : wall.source !== 'auto'
                       ? PALETTE.manualPurple
@@ -1766,9 +1806,27 @@ export const FloorPlanEditorPage: React.FC<{
 
                         <div>
                           <label className="block text-[11px] text-[#78827D] mb-1">Status</label>
-                          <div className="px-2 py-1.5 text-xs rounded-md border border-[#E3E5E0] bg-[#F4F3EE] font-medium">
-                            {selectedRoom.uncertain ? (
-                              <span className="text-[#D69B45]">Uncertain</span>
+                          <div className="px-2 py-1.5 text-xs rounded-md border border-[#E3E5E0] bg-[#F4F3EE] font-medium flex items-center justify-between gap-1.5">
+                            {selectedRoom.uncertain || selectedRoom.dimensionDiscrepancy ? (
+                              <>
+                                <span className="text-[#D69B45]">Review</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateRoom(selectedRoom.id, (r) => ({
+                                      ...r,
+                                      uncertain: false,
+                                      verified: true,
+                                      verificationStatus: 'verified',
+                                      dimensionDiscrepancy: undefined,
+                                    }))
+                                  }
+                                  className="px-1.5 py-0.5 text-[10px] rounded bg-[#2C9B70] text-white hover:bg-[#23825D] cursor-pointer"
+                                  title="Confirm this space boundary and clear review flag"
+                                >
+                                  Verify
+                                </button>
+                              </>
                             ) : selectedRoom.source === 'auto' ? (
                               <span className="text-[#2C9B70]">Verified</span>
                             ) : (
@@ -1777,6 +1835,11 @@ export const FloorPlanEditorPage: React.FC<{
                           </div>
                         </div>
                       </div>
+                      {selectedRoom.dimensionDiscrepancy && (
+                        <div className="px-2.5 py-1.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                          {selectedRoom.dimensionDiscrepancy}
+                        </div>
+                      )}
 
                       {/* Dimension Editing (Requires Confirmation) */}
                       <div className="pt-1">
@@ -2352,7 +2415,31 @@ export const FloorPlanEditorPage: React.FC<{
               <span>{disconnectedWalls.length} disconnected wall</span>
             </button>
           )}
-          {uncertainRooms.length === 0 && disconnectedWalls.length === 0 && (
+          {topologyIssues.filter((iss) => iss.category !== 'disconnected_wall').length > 0 && (
+            <button
+              onClick={() => {
+                const first = topologyIssues.find((iss) => iss.category !== 'disconnected_wall');
+                if (!first) return;
+                const r = floorPlan.rooms.find((rm) => rm.id === first.objectId);
+                if (r) {
+                  focusRoomOnCanvas(r);
+                  return;
+                }
+                const w = floorPlan.walls.find((wl) => wl.id === first.objectId);
+                if (w) {
+                  setSelectedWallId(w.id);
+                  setSelectedRoomId('');
+                }
+              }}
+              className="flex items-center gap-1 text-[#D95C58] hover:underline cursor-pointer"
+              title={topologyIssues[0]?.evidence ?? 'Inspect topology issue'}
+            >
+              <span>
+                {topologyIssues.filter((iss) => iss.category !== 'disconnected_wall').length} topology issue
+              </span>
+            </button>
+          )}
+          {uncertainRooms.length === 0 && disconnectedWalls.length === 0 && topologyIssues.length === 0 && (
             <span className="text-[#2C9B70]">Geometry validated</span>
           )}
         </div>

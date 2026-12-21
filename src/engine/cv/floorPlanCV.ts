@@ -30,6 +30,10 @@ import { detectStaircases } from './staircaseDetector';
 import { buildArchitecturalTopology } from './topologyGraph';
 import { buildWallGraph } from './wallGraph';
 import { detectStructuralColumns, reconstructWallNetwork } from './wallReconstruction';
+import {
+  reasonDimensionsAndScale,
+  validateRoomDimensionConsistency,
+} from '../understanding/dimensionReasoning';
 
 export interface CVAnalysisResult {
   plan: FloorPlanModel;
@@ -225,6 +229,7 @@ async function fetchVectorPdf(
 
 interface YoloSymbolDetection {
   type: string;
+  rawClass?: string;
   bbox: [number, number, number, number];
   center: [number, number];
   confidence: number;
@@ -237,23 +242,62 @@ interface YoloInferResponse {
   detections: YoloSymbolDetection[];
 }
 
-async function fetchYoloAndSymbols(canvas: HTMLCanvasElement): Promise<YoloInferResponse> {
+import { shouldRunCubiCasaAdaptive } from './adaptiveInference';
+import { fuseArchitecturalDetections } from '../understanding/detectionFusion';
+import type { ArchitecturalDetectionKind, DetectionCandidate, DetectionSource } from '../understanding/detectionRegistry';
+
+async function fetchYoloAndSymbols(
+  canvas: HTMLCanvasElement,
+  img?: HTMLImageElement,
+  skewDeg = 0
+): Promise<YoloInferResponse> {
   try {
+    let sendCanvas = canvas;
+    let coordScale = 1;
+    if (img && Math.abs(skewDeg) < 1.0 && Math.max(img.width, img.height) > Math.max(canvas.width, canvas.height)) {
+      const yoloScale = Math.min(1, 2048 / Math.max(img.width, img.height));
+      const yw = Math.max(canvas.width, Math.round(img.width * yoloScale));
+      const yh = Math.max(canvas.height, Math.round(img.height * yoloScale));
+      const hc = document.createElement('canvas');
+      hc.width = yw;
+      hc.height = yh;
+      const hctx = hc.getContext('2d');
+      if (hctx) {
+        hctx.drawImage(img, 0, 0, yw, yh);
+        sendCanvas = hc;
+        coordScale = canvas.width / yw;
+      }
+    }
+
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    const timer = setTimeout(() => controller.abort(), 12000);
     const resp = await fetch('http://127.0.0.1:8000/yolo-infer', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ imageDataUrl: canvas.toDataURL('image/png') }),
+      body: JSON.stringify({ imageDataUrl: sendCanvas.toDataURL('image/png') }),
       signal: controller.signal,
     });
     clearTimeout(timer);
     if (!resp.ok) return { yoloUsed: false, weightsPresent: false, detections: [] };
     const data = await resp.json();
+    const rawDets = Array.isArray(data?.detections) ? data.detections : [];
+    const scaledDets =
+      coordScale === 1
+        ? rawDets
+        : rawDets.map((d: YoloInferResponse['detections'][number]) => ({
+            ...d,
+            bbox: [
+              d.bbox[0] * coordScale,
+              d.bbox[1] * coordScale,
+              d.bbox[2] * coordScale,
+              d.bbox[3] * coordScale,
+            ] as [number, number, number, number],
+            center: [d.center[0] * coordScale, d.center[1] * coordScale] as [number, number],
+          }));
     return {
       yoloUsed: Boolean(data?.yoloUsed),
       weightsPresent: Boolean(data?.weightsPresent),
-      detections: Array.isArray(data?.detections) ? data.detections : [],
+      detections: scaledDets,
     };
   } catch {
     return { yoloUsed: false, weightsPresent: false, detections: [] };
@@ -293,33 +337,75 @@ export async function analyzeFloorPlanImage(options: {
     rgba = canvas.getContext('2d')!.getImageData(0, 0, w, h).data;
   }
 
-  // 1 & 2. Preprocessing + Wall Network Reconstruction
-  const wallNet = reconstructWallNetwork(rgba, w, h);
-
-  // 3. Architectural OCR (Tesseract + Full-Res Tiled RapidOCR ONNX) + YOLO ONNX + Curves + Vector PDF (parallel).
-  // Automatically switches off CubiCasa5k when YOLO ONNX weights are present; falls back to CubiCasa only if YOLO weights are absent.
-  const [ocr, rapidOcrDets, yoloResp, curveRes, vectorPdf] = await Promise.all([
-    runArchitecturalOCR(canvas, options.textHints ?? [], wallNet.cleanWallMask),
+  // 1. Run YOLO ONNX + CAD Symbols, RapidOCR, Curves, and Vector PDF in parallel first
+  // so detected furniture (beds/sofas/tables) can be suppressed during wall reconstruction.
+  const [rapidOcrDets, yoloResp, curveRes, vectorPdf] = await Promise.all([
     fetchRapidOcr(options.dataUrl, scaleFactor),
-    fetchYoloAndSymbols(canvas),
+    fetchYoloAndSymbols(canvas, img, skewAngle),
     fetchCurvesAndDiagonals(canvas),
     fetchVectorPdf(options.rawPdfBuffer, options.pdfPageIndex ?? 0, w, h),
   ]);
 
-  // Run CubiCasa5k only if YOLO ONNX + CAD symbols found fewer than 2 openings (e.g. colored/shaded residential plans)
-  const cubiOpeningCount = yoloResp.detections.filter(
-    (d) => d.type === 'door' || d.type === 'sliding_door' || d.type === 'window' || d.type === 'sliding_window'
-  ).length;
-  const cubiRes =
-    yoloResp.weightsPresent && cubiOpeningCount >= 2
-      ? { rooms: [], openings: [], wallSegments: [] }
-      : await fetchCubiCasaPredictions(canvas);
+  const furnitureBoxes = yoloResp.detections
+    .filter((d) => d.type === 'furniture' && d.confidence >= 0.25)
+    .map((d) => ({ bbox: d.bbox }));
 
-  // Fuse YOLO ONNX / CAD symbol opening detections
-  for (const yd of yoloResp.detections) {
-    if (yd.type === 'door' || yd.type === 'sliding_door' || yd.type === 'window' || yd.type === 'sliding_window') {
+  // 2. Preprocessing + Furniture-Aware Wall Network Reconstruction
+  const wallNet = reconstructWallNetwork(rgba, w, h, { furnitureBoxes });
+
+  // 3. Architectural OCR (Tesseract + RapidOCR + Vector PDF)
+  const ocr = await runArchitecturalOCR(canvas, options.textHints ?? [], wallNet.cleanWallMask);
+
+  // Adaptive CubiCasa5k selection based on opening coverage, wall fragmentation, and vector PDF evidence
+  const yoloOpenings = yoloResp.detections.filter(
+    (d) => d.type === 'door' || d.type === 'sliding_door' || d.type === 'window' || d.type === 'sliding_window'
+  );
+  const disconnectedCount = wallNet.mergedWalls.filter((wl) => wl.disconnected).length;
+  const cubiDecision = shouldRunCubiCasaAdaptive({
+    yoloWeightsPresent: yoloResp.weightsPresent,
+    yoloOpeningCount: yoloOpenings.length,
+    opencvOpeningCount: wallNet.bridgedOpenings.length,
+    opencvWallCount: wallNet.mergedWalls.length,
+    disconnectedWallCount: disconnectedCount,
+    roomLabelCount: ocr.roomLabels.length,
+    hasVectorPdf: Boolean(vectorPdf?.hasVectorGeometry),
+    vectorWallCount: vectorPdf?.wallSegments.length ?? 0,
+  });
+
+  const cubiRes = cubiDecision.shouldRun
+    ? await fetchCubiCasaPredictions(canvas)
+    : { rooms: [], openings: [], wallSegments: [] };
+
+  // Track disagreements & recover missed openings between CubiCasa and YOLO without duplicates
+  const yoloCubiDisagreements: { x: number; y: number; yoloType: string; cubiType: string }[] = [];
+  let cubiRecoveredOpenings = 0;
+  for (const co of cubiRes.openings) {
+    const [cx, cy] = co.center;
+    const nearYolo = yoloOpenings.find((yd) => Math.hypot(yd.center[0] - cx, yd.center[1] - cy) <= 28);
+    if (nearYolo) {
+      const yBase = nearYolo.type === 'window' || nearYolo.type === 'sliding_window' ? 'window' : 'door';
+      if (yBase !== co.type) {
+        yoloCubiDisagreements.push({ x: cx, y: cy, yoloType: nearYolo.type, cubiType: co.type });
+      }
+    } else {
+      cubiRecoveredOpenings++;
+    }
+  }
+
+  // Fuse YOLO ONNX / CAD symbol opening detections (skipping duplicates against CubiCasa)
+  for (const yd of yoloOpenings) {
+    const yType = yd.type === 'window' || yd.type === 'sliding_window' ? 'window' : 'door';
+    const dupCubi = cubiRes.openings.find(
+      (co) => Math.hypot(co.center[0] - yd.center[0], co.center[1] - yd.center[1]) <= 24
+    );
+    if (dupCubi) {
+      if (yd.confidence >= dupCubi.confidence) {
+        dupCubi.type = yType;
+        dupCubi.confidence = Math.max(dupCubi.confidence, yd.confidence);
+      }
+    } else {
       cubiRes.openings.push({
-        type: yd.type === 'window' || yd.type === 'sliding_window' ? 'window' : 'door',
+        type: yType,
         bbox: yd.bbox,
         center: yd.center,
         confidence: yd.confidence,
@@ -413,7 +499,7 @@ export async function analyzeFloorPlanImage(options: {
       }
       if (found) hits++;
     }
-    return hits / (steps + 1) >= 0.2;
+    return hits / (steps + 1) >= 0.45;
   };
 
   let cubiWallIdx = 1;
@@ -448,19 +534,61 @@ export async function analyzeFloorPlanImage(options: {
     }
   }
 
-  // Fuse CubiCasa detected doors & windows onto nearest structural wall if not already bridged
-  for (const co of cubiRes.openings) {
-    const isWindow = co.type === 'window';
-    const isDoor = co.type === 'door';
-    if (!isDoor && !isWindow) continue;
-    if (isDoor && co.confidence < 0.42) continue;
-    if (isWindow && co.confidence < 0.3) continue;
-    const [cx, cy] = co.center;
+  // Build unified DetectionCandidate list across CubiCasa, YOLO ONNX, CAD Symbols, Vector PDF, and OpenCV gaps
+  const openingCandidates: DetectionCandidate[] = [];
+  cubiRes.openings.forEach((co, idx) => {
+    if (co.type !== 'door' && co.type !== 'window') return;
+    if (co.type === 'door' && co.confidence < 0.42) return;
+    if (co.type === 'window' && co.confidence < 0.3) return;
+    openingCandidates.push({
+      id: `cubi_op_${idx + 1}`,
+      kind: co.type,
+      bbox: co.bbox,
+      center: co.center,
+      rawConfidence: co.confidence,
+      source: 'cubicasa',
+    });
+  });
+
+  yoloOpenings.forEach((yd, idx) => {
+    const src: DetectionSource =
+      yd.source === 'cad_symbol_cv'
+        ? 'cad_symbol_cv'
+        : yd.source === 'yolo_onnx_tiled'
+          ? 'yolo_onnx_tiled'
+          : 'yolo_onnx';
+    openingCandidates.push({
+      id: `yolo_op_${idx + 1}`,
+      kind: yd.type as ArchitecturalDetectionKind,
+      bbox: yd.bbox,
+      center: yd.center,
+      rawConfidence: yd.confidence,
+      source: src,
+      rawClass: yd.rawClass,
+    });
+  });
+
+  (vectorPdf?.openings ?? []).forEach((vo, idx) => {
+    openingCandidates.push({
+      id: `vec_op_${idx + 1}`,
+      kind: vo.type === 'window' ? 'window' : 'door',
+      bbox: vo.bbox,
+      center: vo.center,
+      rawConfidence: vo.confidence,
+      source: 'vector_pdf',
+    });
+  });
+
+  const { fused: fusedOpenings } = fuseArchitecturalDetections(openingCandidates);
+
+  // Attach fused openings onto nearest structural wall if not already bridged by OpenCV gap analysis
+  for (const fo of fusedOpenings) {
+    const [cx, cy] = fo.center;
     const alreadyBridged = wallNet.bridgedOpenings.some(
-      (bo) => Math.hypot((bo.x1 + bo.x2) / 2 - cx, (bo.y1 + bo.y2) / 2 - cy) <= 28
+      (bo) => Math.hypot((bo.x1 + bo.x2) / 2 - cx, (bo.y1 + bo.y2) / 2 - cy) <= 26
     );
     if (alreadyBridged) continue;
-    const [bx0, by0, bx1, by1] = co.bbox;
+    const [bx0, by0, bx1, by1] = fo.bbox;
     const bw = Math.max(18, bx1 - bx0);
     const bh = Math.max(18, by1 - by0);
     const nearest = wallNet.mergedWalls.find((wl) => {
@@ -471,7 +599,8 @@ export async function analyzeFloorPlanImage(options: {
       return Math.hypot(cx - (wl.x1 + t * dx), cy - (wl.y1 + t * dy)) <= 24;
     });
     if (nearest) {
-      const opType = isWindow ? ('window' as const) : ('door' as const);
+      const opType =
+        fo.kind === 'window' || fo.kind === 'sliding_window' ? ('window' as const) : ('door' as const);
       if (nearest.orientation === 'h') {
         wallNet.bridgedOpenings.push({
           x1: cx - bw / 2,
@@ -496,6 +625,35 @@ export async function analyzeFloorPlanImage(options: {
     }
   }
 
+  const allDiagWalls: { x1: number; y1: number; x2: number; y2: number; thickness: number }[] = [
+    ...wallNet.diagonalWalls,
+  ];
+  for (const dw of [
+    ...curveRes.diagonalWalls,
+    ...(vectorPdf?.wallSegments.filter((vw) => vw.orientation === 'diag') ?? []),
+  ]) {
+    // Reject any diagonal candidate that cuts right across a printed OCR room/dimension label
+    const cutsTextLabel = [...ocr.roomLabels, ...ocr.dimensions].some((lbl) => {
+      if (lbl.centerX < 0 || lbl.centerY < 0) return false;
+      const dx = dw.x2 - dw.x1;
+      const dy = dw.y2 - dw.y1;
+      const lSq = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((lbl.centerX - dw.x1) * dx + (lbl.centerY - dw.y1) * dy) / lSq));
+      return Math.hypot(lbl.centerX - (dw.x1 + dx * t), lbl.centerY - (dw.y1 + dy * t)) <= 12;
+    });
+    if (cutsTextLabel) continue;
+    const dup = allDiagWalls.some(
+      (ow) =>
+        (Math.hypot(ow.x1 - dw.x1, ow.y1 - dw.y1) <= 12 && Math.hypot(ow.x2 - dw.x2, ow.y2 - dw.y2) <= 12) ||
+        (Math.hypot(ow.x1 - dw.x2, ow.y1 - dw.y2) <= 12 && Math.hypot(ow.x2 - dw.x1, ow.y2 - dw.y1) <= 12)
+    );
+    if (!dup) allDiagWalls.push(dw);
+  }
+  const allCurvedPolylines: Point2D[][] = [
+    ...(curveRes.curvedArcs ?? []).map((c) => c.points),
+    ...(vectorPdf?.curvedPaths ?? []).map((c) => c.points),
+  ];
+
   // 4. Planar Room & Open-Space Polygon Reconstruction
   const { rooms: rawRooms, candidateCount, unmatchedLabels } = reconstructRoomPolygons({
     width: w,
@@ -504,59 +662,54 @@ export async function analyzeFloorPlanImage(options: {
     bridgedOpenings: wallNet.bridgedOpenings,
     cleanWallMask: wallNet.cleanWallMask,
     envelopeMask: wallNet.envelopeMask,
+    preprocessedGray: wallNet.preprocessedGray,
+    chroma: wallNet.chroma,
     thresholdDividers: wallNet.thresholdDividers,
+    diagonalWalls: allDiagWalls,
+    curvedPolylines: allCurvedPolylines,
     roomLabels: ocr.roomLabels,
     dimensions: ocr.dimensions,
   });
 
-  // 5. Scale Calibration (User calibration line -> OCR dimension inference -> Fallback)
-  let pixelsPerMeter = 42;
-  let inferredScaleSource = 'Estimated from building span (mark a known wall for exact scale)';
+  // 5. Scale Calibration (User calibration line -> Robust OCR dimension reasoning -> Fallback)
+  let fallbackPixelsPerMeter = 42;
+  const fallbackSource = 'Estimated from building span (mark a known wall for exact scale)';
 
-  if (options.calibrationLinePx) {
-    const dx = (options.calibrationLinePx.end[0] - options.calibrationLinePx.start[0]) * scaleFactor;
-    const dy = (options.calibrationLinePx.end[1] - options.calibrationLinePx.start[1]) * scaleFactor;
-    const pxLen = Math.hypot(dx, dy);
-    if (pxLen > 8 && options.knownWallMeters > 0.1) {
-      pixelsPerMeter = pxLen / options.knownWallMeters;
-      inferredScaleSource = `Calibrated from user wall line (${options.knownWallMeters} m)`;
-    }
-  } else {
-    // Try automatic scale inference from OCR-matched rooms
-    const scaleEstimates: number[] = [];
-    for (const rr of rawRooms) {
-      if (!rr.matchedDim) continue;
-      const ocrMax = Math.max(rr.matchedDim.widthM, rr.matchedDim.lengthM);
-      const ocrMin = Math.min(rr.matchedDim.widthM, rr.matchedDim.lengthM);
-      const pxMax = Math.max(rr.widthPx, rr.lengthPx);
-      const pxMin = Math.min(rr.widthPx, rr.lengthPx);
-      if (ocrMax > 1 && ocrMin > 1) {
-        scaleEstimates.push(pxMax / ocrMax, pxMin / ocrMin);
-      }
-    }
-    if (scaleEstimates.length >= 1) {
-      scaleEstimates.sort((a, b) => a - b);
-      pixelsPerMeter = scaleEstimates[Math.floor(scaleEstimates.length / 2)];
-      inferredScaleSource = `Auto-calibrated from ${Math.ceil(scaleEstimates.length / 2)} OCR room dimension(s)`;
-    } else if (wallNet.mergedWalls.length > 0) {
-      let minX = w,
-        maxX = 0;
-      wallNet.mergedWalls.forEach((wl) => {
-        minX = Math.min(minX, wl.x1, wl.x2);
-        maxX = Math.max(maxX, wl.x1, wl.x2);
-      });
-      const spanPx = Math.max(120, maxX - minX);
-      const preClass = classifyArchitecturalPlan(ocr.roomLabels, []);
-      const isCommercialOrSite =
-        preClass.primaryCategory === 'commercial' ||
-        preClass.primaryCategory === 'office' ||
-        preClass.primaryCategory === 'industrial' ||
-        preClass.primaryCategory === 'site_landscape' ||
-        preClass.primaryCategory === 'mixed_use';
-      const assumedSpanMeters = isCommercialOrSite ? 45 : Math.max(10, options.knownWallMeters * 2.8);
-      pixelsPerMeter = spanPx / assumedSpanMeters;
-    }
+  if (wallNet.mergedWalls.length > 0) {
+    let minX = w,
+      maxX = 0;
+    wallNet.mergedWalls.forEach((wl) => {
+      minX = Math.min(minX, wl.x1, wl.x2);
+      maxX = Math.max(maxX, wl.x1, wl.x2);
+    });
+    const spanPx = Math.max(120, maxX - minX);
+    const preClass = classifyArchitecturalPlan(ocr.roomLabels, []);
+    const isCommercialOrSite =
+      preClass.primaryCategory === 'commercial' ||
+      preClass.primaryCategory === 'office' ||
+      preClass.primaryCategory === 'industrial' ||
+      preClass.primaryCategory === 'site_landscape' ||
+      preClass.primaryCategory === 'mixed_use';
+    const assumedSpanMeters = isCommercialOrSite ? 45 : Math.max(10, options.knownWallMeters * 2.8);
+    fallbackPixelsPerMeter = spanPx / assumedSpanMeters;
   }
+
+  const scaleReasoning = reasonDimensionsAndScale({
+    rooms: rawRooms.map((rr) => ({
+      roomId: rr.id,
+      widthPx: rr.widthPx,
+      lengthPx: rr.lengthPx,
+      matchedDim: rr.matchedDim,
+      isMultiZone: Boolean(rr.multipleLabelsWarning),
+    })),
+    calibrationLinePx: options.calibrationLinePx,
+    knownWallMeters: options.knownWallMeters,
+    scaleFactor,
+    fallbackPixelsPerMeter,
+    fallbackSource,
+  });
+  const pixelsPerMeter = scaleReasoning.pixelsPerMeter;
+  const inferredScaleSource = scaleReasoning.scaleSource;
 
   // 6. Convert Rooms, Walls, and Openings into Canonical Image-Origin World Meters
   // (Preserving exact image origin [0, 0] so 2D overlays align 1:1 with the uploaded blueprint)
@@ -567,26 +720,35 @@ export async function analyzeFloorPlanImage(options: {
     rotationDeg: 0,
   };
 
-  const walls: WallData[] = wallNet.mergedWalls.map((wl) => ({
-    id: wl.id,
-    start: imagePxToWorldMeters(wl.x1, wl.y1, canonicalTransform),
-    end: imagePxToWorldMeters(wl.x2, wl.y2, canonicalTransform),
-    thickness: Number(Math.max(0.1, Math.min(0.32, wl.thickness / pixelsPerMeter)).toFixed(2)),
-    height: options.ceilingHeight,
-    type: wl.isExterior ? 'exterior' : 'interior',
-    source: 'auto',
-    disconnected: wl.disconnected,
-  }));
+  const openingWallIds = new Set(wallNet.bridgedOpenings.map((o) => o.wallId));
+  const walls: WallData[] = wallNet.mergedWalls
+    .filter((wl) => {
+      if (!wl.disconnected || wl.isExterior || openingWallIds.has(wl.id)) return true;
+      const lenM = Math.hypot(wl.x2 - wl.x1, wl.y2 - wl.y1) / pixelsPerMeter;
+      return lenM >= 1.25;
+    })
+    .map((wl) => ({
+      id: wl.id,
+      start: imagePxToWorldMeters(wl.x1, wl.y1, canonicalTransform),
+      end: imagePxToWorldMeters(wl.x2, wl.y2, canonicalTransform),
+      thickness: Number(Math.max(0.1, Math.min(0.32, wl.thickness / pixelsPerMeter)).toFixed(2)),
+      height: options.ceilingHeight,
+      type: wl.isExterior ? 'exterior' : 'interior',
+      source: 'auto',
+      disconnected: wl.disconnected,
+    }));
 
-  // Fuse diagonal architectural walls from OpenCV Hough + Vector PDF
-  const diagSources = [
-    ...curveRes.diagonalWalls,
-    ...(vectorPdf?.wallSegments.filter((vw) => vw.orientation === 'diag') ?? []),
-  ];
-  diagSources.slice(0, 24).forEach((dw, idx) => {
+  // Fuse diagonal architectural walls from Residual PCA + OpenCV Hough + Vector PDF (must connect to wall network)
+  allDiagWalls.slice(0, 24).forEach((dw, idx) => {
     const start = imagePxToWorldMeters(dw.x1, dw.y1, canonicalTransform);
     const end = imagePxToWorldMeters(dw.x2, dw.y2, canonicalTransform);
-    if (Math.hypot(end[0] - start[0], end[1] - start[1]) < 0.8) return;
+    if (Math.hypot(end[0] - start[0], end[1] - start[1]) < 0.55) return;
+    const connectsToWall = walls.some((w) =>
+      [w.start, w.end].some(
+        (ep) => Math.hypot(ep[0] - start[0], ep[1] - start[1]) < 0.45 || Math.hypot(ep[0] - end[0], ep[1] - end[1]) < 0.45
+      )
+    );
+    if (!connectsToWall) return;
     walls.push({
       id: `diag_wall_${idx + 1}`,
       start,
@@ -662,8 +824,15 @@ export async function analyzeFloorPlanImage(options: {
         continue;
       }
     }
-    // Prevent unclosed open spaces (e.g., Wash Area) from swallowing adjacent exterior white setbacks
-    if (rr.spaceType === 'open' && rr.matchedDim && rr.matchedLabel && rr.matchedLabel.centerX >= 0) {
+    // Prevent unclosed 4-corner open-space blobs (e.g., Wash Area) from swallowing adjacent exterior white setbacks,
+    // while preserving multi-vertex curved balcony outlines (polyM.length > 6).
+    if (
+      rr.spaceType === 'open' &&
+      polyM.length <= 6 &&
+      rr.matchedDim &&
+      rr.matchedLabel &&
+      rr.matchedLabel.centerX >= 0
+    ) {
       const bOpen = computePolygonBounds(polyM);
       const lblX = rr.matchedLabel.centerX / pixelsPerMeter;
       const lblY = rr.matchedLabel.centerY / pixelsPerMeter;
@@ -725,16 +894,13 @@ export async function analyzeFloorPlanImage(options: {
         ? inferCategoryFromLabel(labelText, areaSqM, rr.spaceType)
         : 'other';
 
-    let dimensionDiscrepancy: string | undefined;
-    if (rr.matchedDim) {
-      const calcSorted = [widthM, lengthM].sort((a, b) => a - b);
-      const ocrSorted = [rr.matchedDim.widthM, rr.matchedDim.lengthM].sort((a, b) => a - b);
-      const errW = Math.abs(calcSorted[0] - ocrSorted[0]) / Math.max(0.5, ocrSorted[0]);
-      const errL = Math.abs(calcSorted[1] - ocrSorted[1]) / Math.max(0.5, ocrSorted[1]);
-      if (errW > 0.18 || errL > 0.18) {
-        dimensionDiscrepancy = `OCR "${rr.matchedDim.rawText}" (${ocrSorted[0]}m×${ocrSorted[1]}m) differs from polygon (${calcSorted[0]}m×${calcSorted[1]}m)`;
-      }
-    }
+    const dimCheck = validateRoomDimensionConsistency(
+      widthM,
+      lengthM,
+      rr.matchedDim,
+      Boolean(rr.multipleLabelsWarning)
+    );
+    const dimensionDiscrepancy = dimCheck.discrepancyMessage;
 
     rooms.push({
       id: `room_${rooms.length + 1}`,
@@ -769,6 +935,13 @@ export async function analyzeFloorPlanImage(options: {
         name: z.label.label,
         category: inferCategoryFromLabel(z.label.label, areaSqM, rr.spaceType),
         ocrText: z.label.rawText,
+        ocrDimensions: z.matchedDim
+          ? {
+              widthM: z.matchedDim.widthM,
+              lengthM: z.matchedDim.lengthM,
+              rawText: z.matchedDim.rawText,
+            }
+          : undefined,
         position: [
           Number((z.label.centerX / pixelsPerMeter).toFixed(2)),
           Number((z.label.centerY / pixelsPerMeter).toFixed(2)),
@@ -891,18 +1064,22 @@ export async function analyzeFloorPlanImage(options: {
     };
   });
 
-  // Detect staircases from parallel evenly-spaced tread lines + OCR markers
-  const staircases: StaircaseData[] = detectStaircases({
-    neutralThinMask: wallNet.neutralThinMask,
-    structuralMask: wallNet.cleanWallMask,
-    preprocessedGray: wallNet.preprocessedGray,
-    w,
-    h,
-    pixelsPerMeter,
-    ceilingHeight: options.ceilingHeight,
-    floors: options.floors,
-    roomLabels: ocr.roomLabels,
-  });
+  // Detect staircases ONLY on multi-floor plans or when OCR explicitly detects STAIR / UP / DN markers
+  const hasStairMarker = ocr.roomLabels.some((l) => /STAIR|STAIRCASE|\bUP\b|\bDN\b/i.test(l.label));
+  const staircases: StaircaseData[] =
+    options.floors > 1 || hasStairMarker
+      ? detectStaircases({
+          neutralThinMask: wallNet.neutralThinMask,
+          structuralMask: wallNet.cleanWallMask,
+          preprocessedGray: wallNet.preprocessedGray,
+          w,
+          h,
+          pixelsPerMeter,
+          ceilingHeight: options.ceilingHeight,
+          floors: options.floors,
+          roomLabels: ocr.roomLabels,
+        })
+      : [];
 
   // Build explicit Architectural Topology Graph & Planar Wall Graph
   const topology = buildArchitecturalTopology({
@@ -1016,8 +1193,11 @@ export async function analyzeFloorPlanImage(options: {
     },
   };
 
+  const cubiNote = cubiDecision.shouldRun
+    ? ` CubiCasa (${cubiDecision.reason}): +${cubiRecoveredOpenings} opening(s), ${yoloCubiDisagreements.length} disagreement(s).`
+    : '';
   let status: CVAnalysisResult['status'] = 'success';
-  let summaryMessage = `Reconstructed ${topology.rooms.length} space(s), ${walls.length} wall(s), ${classifiedOpenings.length} opening(s), and ${staircases.length} staircase(s) in ${processingMs}ms. ${inferredScaleSource}.`;
+  let summaryMessage = `Reconstructed ${topology.rooms.length} space(s), ${walls.length} wall(s), ${classifiedOpenings.length} opening(s), and ${staircases.length} staircase(s) in ${processingMs}ms. ${inferredScaleSource}.${cubiNote}`;
 
   if (topology.rooms.length === 0 && walls.length === 0) {
     status = 'manual_needed';

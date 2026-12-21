@@ -99,8 +99,8 @@ def infer_cubicasa_from_bgr(img_bgr: np.ndarray) -> Dict[str, Any]:
     model, device = _load_model()
     orig_h, orig_w = img_bgr.shape[:2]
 
-    # Resize longest side to max 768 and pad to multiple of 32 for hourglass network
-    max_side = 768
+    # Resize longest side to max 1024 and pad to multiple of 32 for hourglass network
+    max_side = 1024
     scale = min(1.0, max_side / max(orig_h, orig_w))
     rw = max(64, int(round(orig_w * scale)))
     rh = max(64, int(round(orig_h * scale)))
@@ -130,7 +130,7 @@ def infer_cubicasa_from_bgr(img_bgr: np.ndarray) -> Dict[str, Any]:
     icon_seg = np.argmax(icons_prob, axis=0)
 
     detected_rooms: List[Dict[str, Any]] = []
-    min_area = max(350, int(orig_w * orig_h * 0.001))
+    min_area = max(220, int(orig_w * orig_h * 0.0006))
 
     for cls_idx in range(1, len(ROOM_CLASSES)):
         cls_name = ROOM_CLASSES[cls_idx]
@@ -147,7 +147,7 @@ def infer_cubicasa_from_bgr(img_bgr: np.ndarray) -> Dict[str, Any]:
             if not contours:
                 continue
             cnt = max(contours, key=cv2.contourArea)
-            eps = max(2.0, 0.012 * cv2.arcLength(cnt, True))
+            eps = max(1.5, 0.008 * cv2.arcLength(cnt, True))
             approx = cv2.approxPolyDP(cnt, eps, True)
             poly = [[round(float(pt[0][0]), 1), round(float(pt[0][1]), 1)] for pt in approx]
             if len(poly) < 3:
@@ -172,7 +172,7 @@ def infer_cubicasa_from_bgr(img_bgr: np.ndarray) -> Dict[str, Any]:
         num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
-            if area < 40:
+            if area < 24:
                 continue
             x, y, bw, bh = [int(stats[lbl, k]) for k in (cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT)]
             conf = float(np.mean(icons_prob[icon_idx][labels == lbl]))

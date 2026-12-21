@@ -39,6 +39,25 @@ export function detectStaircases(options: {
   const staircases: StaircaseData[] = [];
 
   const hasStairOcr = roomLabels.some((l) => /STAIR|STAIRCASE/i.test(l.label));
+  const stairLabels = roomLabels.filter((l) => /STAIR|STAIRCASE|\bUP\b|\bDN\b/i.test(l.label));
+  const nonStairLabels = roomLabels.filter(
+    (l) => !/STAIR|STAIRCASE|\bUP\b|\bDN\b/i.test(l.label)
+  );
+  const overlapsNonStairRoom = (minXm: number, minZm: number, maxXm: number, maxZm: number): boolean => {
+    const nearStair = stairLabels.some((sl) => {
+      if (sl.centerX < 0 || sl.centerY < 0) return false;
+      const sx = sl.centerX / pixelsPerMeter;
+      const sz = sl.centerY / pixelsPerMeter;
+      return sx >= minXm - 2.0 && sx <= maxXm + 2.0 && sz >= minZm - 2.0 && sz <= maxZm + 2.0;
+    });
+    if (nearStair) return false;
+    return nonStairLabels.some((rl) => {
+      if (rl.centerX < 0 || rl.centerY < 0) return false;
+      const rx = rl.centerX / pixelsPerMeter;
+      const rz = rl.centerY / pixelsPerMeter;
+      return rx >= minXm - 0.8 && rx <= maxXm + 0.8 && rz >= minZm - 0.8 && rz <= maxZm + 0.8;
+    });
+  };
   const maxTreadLum = 165;
 
   const minLen = Math.max(16, Math.round(0.65 * pixelsPerMeter));
@@ -92,14 +111,15 @@ export function detectStaircases(options: {
       const meanGap = gaps.reduce((a, b) => a + b, 0) / gaps.length;
       const variance = gaps.reduce((a, g) => a + (g - meanGap) ** 2, 0) / gaps.length;
       const lenSpread = Math.max(...cluster.map((c) => c.len)) - Math.min(...cluster.map((c) => c.len));
-      const minClusterCount = floors > 1 || hasStairOcr ? 5 : 6;
-      const maxStdDev = floors > 1 || hasStairOcr ? 2.5 : 1.6;
+      const minClusterCount = floors > 1 || hasStairOcr ? 6 : 8;
+      const maxStdDev = floors > 1 || hasStairOcr ? 2.2 : 1.3;
       const maxLenSpread = floors > 1 || hasStairOcr ? 6 : 4;
       if (cluster.length >= minClusterCount && Math.sqrt(variance) <= maxStdDev && lenSpread <= maxLenSpread) {
         const minX = Math.min(...cluster.map((c) => c.x1)) / pixelsPerMeter;
         const maxX = Math.max(...cluster.map((c) => c.x2)) / pixelsPerMeter;
         const minY = cluster[0].y1 / pixelsPerMeter;
         const maxY = cluster[cluster.length - 1].y1 / pixelsPerMeter;
+        if (overlapsNonStairRoom(minX, minY, maxX, maxY)) continue;
         const widthM = Number((maxX - minX).toFixed(2));
         const lengthM = Number(Math.max(1.2, maxY - minY).toFixed(2));
         const stepCount = cluster.length + 1;
@@ -176,14 +196,15 @@ export function detectStaircases(options: {
       const meanGap = gaps.reduce((a, b) => a + b, 0) / gaps.length;
       const variance = gaps.reduce((a, g) => a + (g - meanGap) ** 2, 0) / gaps.length;
       const lenSpread = Math.max(...cluster.map((c) => c.len)) - Math.min(...cluster.map((c) => c.len));
-      const minClusterCount = floors > 1 || hasStairOcr ? 5 : 6;
-      const maxStdDev = floors > 1 || hasStairOcr ? 2.5 : 1.6;
+      const minClusterCount = floors > 1 || hasStairOcr ? 6 : 8;
+      const maxStdDev = floors > 1 || hasStairOcr ? 2.2 : 1.3;
       const maxLenSpread = floors > 1 || hasStairOcr ? 6 : 4;
       if (cluster.length >= minClusterCount && Math.sqrt(variance) <= maxStdDev && lenSpread <= maxLenSpread) {
         const minX = cluster[0].x1 / pixelsPerMeter;
         const maxX = cluster[cluster.length - 1].x1 / pixelsPerMeter;
         const minY = Math.min(...cluster.map((c) => c.y1)) / pixelsPerMeter;
         const maxY = Math.max(...cluster.map((c) => c.y2)) / pixelsPerMeter;
+        if (overlapsNonStairRoom(minX, minY, maxX, maxY)) continue;
         const widthM = Number((maxY - minY).toFixed(2));
         const lengthM = Number(Math.max(1.2, maxX - minX).toFixed(2));
         const stepCount = cluster.length + 1;

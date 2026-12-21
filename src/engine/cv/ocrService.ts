@@ -108,12 +108,27 @@ function normalizeOcrDigits(raw: string): string {
     .trim();
 }
 
+export interface SingleMeasurement {
+  meters: number;
+  unit: 'mm' | 'cm' | 'm' | 'ft_in';
+  rawText: string;
+  centerX?: number;
+  centerY?: number;
+}
+
+export interface ScaleIndicator {
+  ratio: number;
+  rawText: string;
+}
+
 /**
  * Parses architectural dimension strings such as:
  * - 12' x 18'6"
  * - 12'-0" X 11'-6"
  * - 11'6" x 11'
  * - 3.6m x 4.2m
+ * - 360cm x 420cm
+ * - 3600mm x 4200mm
  */
 export function parseDimensionText(text: string): { widthM: number; lengthM: number } | null {
   const clean = normalizeOcrDigits(text);
@@ -125,12 +140,26 @@ export function parseDimensionText(text: string): { widthM: number; lengthM: num
   if (ftMatch) {
     const w = feetInchesToMeters(ftMatch[1], ftMatch[2]);
     const l = feetInchesToMeters(ftMatch[3], ftMatch[4]);
-    if (w > 0.6 && l > 0.6 && w < 30 && l < 30) {
+    if (w > 0.6 && l > 0.6 && w < 50 && l < 50) {
       return { widthM: Number(w.toFixed(2)), lengthM: Number(l.toFixed(2)) };
     }
   }
 
-  // Metric pattern: 3.6m x 4.2m or 3.6 x 4.2
+  // Explicit mm or cm pattern: 3600mm x 4200mm or 360cm x 420cm
+  const mmCmRegex =
+    /(\d+(?:\.\d+)?)\s*(mm|cm)\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*(mm|cm)?/i;
+  const mmCmMatch = clean.match(mmCmRegex);
+  if (mmCmMatch) {
+    const unit = mmCmMatch[2].toLowerCase();
+    const div = unit === 'mm' ? 1000 : 100;
+    const w = parseFloat(mmCmMatch[1]) / div;
+    const l = parseFloat(mmCmMatch[3]) / div;
+    if (w > 0.6 && l > 0.6 && w < 50 && l < 50) {
+      return { widthM: Number(w.toFixed(2)), lengthM: Number(l.toFixed(2)) };
+    }
+  }
+
+  // Metric pattern: 3.6m x 4.2m or 3.6 x 4.2 (or bare >100 values assumed mm)
   const mRegex = /(\d+(?:\.\d+)?)\s*m?\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*m?/;
   const mMatch = clean.match(mRegex);
   if (mMatch) {
@@ -140,12 +169,65 @@ export function parseDimensionText(text: string): { widthM: number; lengthM: num
       w /= 1000;
       l /= 1000;
     }
-    if (w > 0.6 && l > 0.6 && w < 30 && l < 30) {
+    if (w > 0.6 && l > 0.6 && w < 50 && l < 50) {
       return { widthM: Number(w.toFixed(2)), lengthM: Number(l.toFixed(2)) };
     }
   }
 
   return null;
+}
+
+/**
+ * Parses a single-axis architectural measurement such as `900mm`, `120cm`, `3.6m`, `12'6"`, `3'-0"`.
+ */
+export function parseSingleMeasurement(text: string): SingleMeasurement | null {
+  const clean = normalizeOcrDigits(text).trim();
+  if (/[xX×*]/.test(clean)) return null;
+
+  const ftMatch = clean.match(/^(\d{1,2})\s*['′]\s*-?\s*(\d{1,2})?\s*["″]?$/);
+  if (ftMatch) {
+    const meters = feetInchesToMeters(ftMatch[1], ftMatch[2]);
+    if (meters >= 0.3 && meters <= 100) {
+      return { meters: Number(meters.toFixed(2)), unit: 'ft_in', rawText: text.trim() };
+    }
+  }
+
+  const mmMatch = clean.match(/^(\d{3,5}(?:\.\d+)?)\s*mm$/i);
+  if (mmMatch) {
+    const meters = parseFloat(mmMatch[1]) / 1000;
+    if (meters >= 0.3 && meters <= 100) {
+      return { meters: Number(meters.toFixed(2)), unit: 'mm', rawText: text.trim() };
+    }
+  }
+
+  const cmMatch = clean.match(/^(\d{2,4}(?:\.\d+)?)\s*cm$/i);
+  if (cmMatch) {
+    const meters = parseFloat(cmMatch[1]) / 100;
+    if (meters >= 0.3 && meters <= 100) {
+      return { meters: Number(meters.toFixed(2)), unit: 'cm', rawText: text.trim() };
+    }
+  }
+
+  const mMatch = clean.match(/^(\d+(?:\.\d+)?)\s*m$/i);
+  if (mMatch) {
+    const meters = parseFloat(mMatch[1]);
+    if (meters >= 0.3 && meters <= 100) {
+      return { meters: Number(meters.toFixed(2)), unit: 'm', rawText: text.trim() };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Parses architectural drawing scale indicators such as `SCALE 1:100` or `1 : 50`.
+ */
+export function parseScaleIndicator(text: string): ScaleIndicator | null {
+  const match = text.match(/(?:SCALE\s*)?1\s*:\s*(20|25|50|75|100|150|200|250|500)\b/i);
+  if (!match) return null;
+  const ratio = parseInt(match[1], 10);
+  if (!Number.isFinite(ratio) || ratio <= 0) return null;
+  return { ratio, rawText: match[0].trim() };
 }
 
 const FUZZY_ROOM_PATTERNS: { re: RegExp; canonical: string }[] = [
@@ -373,10 +455,14 @@ export async function runArchitecturalOCR(
   tokens: OcrToken[];
   roomLabels: ParsedRoomLabel[];
   dimensions: ParsedDimension[];
+  singleMeasurements: SingleMeasurement[];
+  scaleIndicators: ScaleIndicator[];
 }> {
   const tokens: OcrToken[] = [];
   const roomLabels: ParsedRoomLabel[] = [];
   const dimensions: ParsedDimension[] = [];
+  const singleMeasurements: SingleMeasurement[] = [];
+  const scaleIndicators: ScaleIndicator[] = [];
 
   try {
     const { ocrCanvas, scale } = buildOcrEnhancedCanvas(canvas, wallMask);
@@ -426,6 +512,16 @@ export async function runArchitecturalOCR(
             if (dim) {
               tokens.push({ text: lineText, bbox, centerX: cx, centerY: cy, confidence, kind: 'dimension' });
               dimensions.push({ ...dim, rawText: lineText, centerX: cx, centerY: cy });
+            } else {
+              const single = parseSingleMeasurement(lineText);
+              if (single) {
+                tokens.push({ text: lineText, bbox, centerX: cx, centerY: cy, confidence, kind: 'dimension' });
+                singleMeasurements.push({ ...single, centerX: cx, centerY: cy });
+              }
+              const scaleInd = parseScaleIndicator(lineText);
+              if (scaleInd) {
+                scaleIndicators.push(scaleInd);
+              }
             }
 
             // Strip dimensions, measurements, and area annotations from room-name candidates
@@ -508,10 +604,14 @@ export async function runArchitecturalOCR(
   }
 
   for (const hint of pdfTextHints) {
+    const scaleInd = parseScaleIndicator(hint);
+    if (scaleInd && !scaleIndicators.some((s) => s.ratio === scaleInd.ratio)) {
+      scaleIndicators.push(scaleInd);
+    }
     if (isRoomKeyword(hint) && !roomLabels.some((r) => r.label.toUpperCase() === hint.toUpperCase())) {
       roomLabels.push({ label: formatCanonicalRoomLabel(hint), rawText: hint, centerX: -1, centerY: -1, confidence: 0.95 });
     }
   }
 
-  return { tokens, roomLabels, dimensions };
+  return { tokens, roomLabels, dimensions, singleMeasurements, scaleIndicators };
 }

@@ -16,9 +16,10 @@ export interface RawRoomPolygon {
   confidence: number;
   matchedLabel?: ParsedRoomLabel;
   matchingConfidence?: number;
-  zones?: { id: string; label: ParsedRoomLabel; confidence: number }[];
+  zones?: { id: string; label: ParsedRoomLabel; confidence: number; matchedDim?: ParsedDimension }[];
   multipleLabelsWarning?: boolean;
   matchedDim?: ParsedDimension;
+  zoneDims?: ParsedDimension[];
 }
 
 function drawThickLineOnGrid(
@@ -202,14 +203,31 @@ export function reconstructRoomPolygons(options: {
   bridgedOpenings: BridgedOpening[];
   cleanWallMask: Uint8Array;
   envelopeMask?: Uint8Array;
+  preprocessedGray?: Uint8Array;
+  chroma?: Uint8Array;
   thresholdDividers?: { x1: number; y1: number; x2: number; y2: number }[];
+  diagonalWalls?: { x1: number; y1: number; x2: number; y2: number }[];
+  curvedPolylines?: Point2D[][];
   roomLabels: ParsedRoomLabel[];
   dimensions: ParsedDimension[];
 }): { rooms: RawRoomPolygon[]; candidateCount: number; unmatchedLabels: ParsedRoomLabel[] } {
-  const { width: w, height: h, mergedWalls, bridgedOpenings, envelopeMask, thresholdDividers, roomLabels, dimensions } = options;
+  const {
+    width: w,
+    height: h,
+    mergedWalls,
+    bridgedOpenings,
+    envelopeMask,
+    preprocessedGray,
+    chroma,
+    thresholdDividers,
+    diagonalWalls,
+    curvedPolylines,
+    roomLabels,
+    dimensions,
+  } = options;
   const n = w * h;
 
-  // Build watertight closure grid ONLY from clean reconstructed walls + bridged openings
+  // Build watertight closure grid from clean reconstructed walls + bridged openings + diagonals + curves
   // Use halfThick = 1 (3px) so floor polygons extend right under the wall thickness with zero gaps
   const closureGrid = new Uint8Array(n);
   for (const wall of mergedWalls) {
@@ -221,6 +239,18 @@ export function reconstructRoomPolygons(options: {
   if (thresholdDividers) {
     for (const td of thresholdDividers) {
       drawThickLineOnGrid(closureGrid, w, h, td.x1, td.y1, td.x2, td.y2, 1);
+    }
+  }
+  if (diagonalWalls) {
+    for (const dw of diagonalWalls) {
+      drawThickLineOnGrid(closureGrid, w, h, dw.x1, dw.y1, dw.x2, dw.y2, 1);
+    }
+  }
+  if (curvedPolylines) {
+    for (const cp of curvedPolylines) {
+      for (let i = 0; i < cp.length - 1; i++) {
+        drawThickLineOnGrid(closureGrid, w, h, cp[i][0], cp[i][1], cp[i + 1][0], cp[i + 1][1], 1);
+      }
     }
   }
 
@@ -265,7 +295,7 @@ export function reconstructRoomPolygons(options: {
   }
   for (let i = 0; i < endpoints.length; i++) {
     const p1 = endpoints[i];
-    // Check if p1 already touches another wall
+    // Check if p1 already touches another wall (H/V or diagonal)
     let touches = false;
     for (const wl of mergedWalls) {
       if (wl.id === p1.wallId) continue;
@@ -276,6 +306,18 @@ export function reconstructRoomPolygons(options: {
       if (Math.hypot(p1.x - (wl.x1 + t * dx), p1.y - (wl.y1 + t * dy)) < 14) {
         touches = true;
         break;
+      }
+    }
+    if (!touches && diagonalWalls) {
+      for (const dw of diagonalWalls) {
+        const dx = dw.x2 - dw.x1;
+        const dy = dw.y2 - dw.y1;
+        const lenSq = dx * dx + dy * dy;
+        const t = lenSq < 1e-6 ? 0 : Math.max(0, Math.min(1, ((p1.x - dw.x1) * dx + (p1.y - dw.y1) * dy) / lenSq));
+        if (Math.hypot(p1.x - (dw.x1 + t * dx), p1.y - (dw.y1 + t * dy)) < 16) {
+          touches = true;
+          break;
+        }
       }
     }
     if (touches) continue;
@@ -399,7 +441,7 @@ export function reconstructRoomPolygons(options: {
         if (bw < 10 || bh < 10) continue;
 
         const rawContour = traceComponentContour(labelMap, w, h, lbl, comp.firstX, comp.firstY);
-        const simplifiedDp = douglasPeuckerPx(rawContour, 3.2);
+        const simplifiedDp = douglasPeuckerPx(rawContour, 1.8);
         const snapped = snapOrthogonalEdges(simplifiedDp);
         const hasSelfX = (poly: Point2D[]) => {
           for (let i = 0; i < poly.length; i++) {
@@ -484,6 +526,32 @@ export function reconstructRoomPolygons(options: {
     const silhouetteBlock = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       if (wallHalo[i] || envelopeMask[i] || labelMap[i] > 0) silhouetteBlock[i] = 1;
+    }
+    // Bridge 1-2px hairline gaps in curved balcony railings so exterior floodExt doesn't leak in
+    const closedSilhouette = new Uint8Array(silhouetteBlock);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = y * w + x;
+        if (silhouetteBlock[idx]) {
+          closedSilhouette[idx - 1] = 1;
+          closedSilhouette[idx + 1] = 1;
+          closedSilhouette[idx - w] = 1;
+          closedSilhouette[idx + w] = 1;
+        }
+      }
+    }
+    for (let i = 0; i < n; i++) silhouetteBlock[i] = closedSilhouette[i];
+    if (diagonalWalls) {
+      for (const dw of diagonalWalls) {
+        drawThickLineOnGrid(silhouetteBlock, w, h, dw.x1, dw.y1, dw.x2, dw.y2, 1);
+      }
+    }
+    if (curvedPolylines) {
+      for (const cp of curvedPolylines) {
+        for (let i = 0; i < cp.length - 1; i++) {
+          drawThickLineOnGrid(silhouetteBlock, w, h, cp[i][0], cp[i][1], cp[i + 1][0], cp[i + 1][1], 1);
+        }
+      }
     }
     const openLabels = new Int32Array(n);
     const floodExt = (startIdx: number) => {
@@ -659,6 +727,8 @@ export function reconstructRoomPolygons(options: {
 
           const cleanBW = cMaxX - cMinX + 1;
           const cleanBH = cMaxY - cMinY + 1;
+          const polyCx = curvedPoly.reduce((s, p) => s + p[0], 0) / curvedPoly.length;
+          const polyCy = curvedPoly.reduce((s, p) => s + p[1], 0) / curvedPoly.length;
           // Classify as 'enclosed' only if it's a large interior living/dining zone (> 5% of image)
           const isLargeInterior = coreCount > w * h * 0.05;
           rooms.push({
@@ -668,8 +738,8 @@ export function reconstructRoomPolygons(options: {
             areaPx: coreCount,
             widthPx: cleanBW,
             lengthPx: cleanBH,
-            centerX: (cMinX + cMaxX) / 2,
-            centerY: (cMinY + cMaxY) / 2,
+            centerX: Number(polyCx.toFixed(1)),
+            centerY: Number(polyCy.toFixed(1)),
             wallIds: nearWallIds,
             uncertain: false,
             confidence: 0.85,
@@ -780,6 +850,7 @@ export function reconstructRoomPolygons(options: {
     let bestDist = 75;
     for (const r of rooms) {
       if (r.matchedLabel) continue;
+      if (/BALCONY|TERRACE|WASH/i.test(lbl.label) && r.spaceType === 'enclosed') continue;
       const d = Math.hypot(r.centerX - lbl.centerX, r.centerY - lbl.centerY);
       if (d < bestDist && !doesLineCrossWall(lbl.centerX, lbl.centerY, r.centerX, r.centerY)) {
         bestDist = d;
@@ -824,59 +895,189 @@ export function reconstructRoomPolygons(options: {
     }
     if (nearestWall) {
       matchedLabelIndices.add(li);
-      const halfW = 72;
-      const halfH = 44;
-      const x0 = Math.max(4, Math.round(lbl.centerX - halfW));
-      const x1 = Math.min(w - 4, Math.round(lbl.centerX + halfW));
-      const y0 = Math.max(4, Math.round(lbl.centerY - halfH));
-      const y1 = Math.min(h - 4, Math.round(lbl.centerY + halfH));
+      let polyPx: Point2D[] | null = null;
+      let areaPx = 0;
+      let widthPx = 0;
+      let lengthPx = 0;
+
+      // Try local floor-vs-white-paper flood fill around the label so curved balconies & wash areas
+      // keep their true curved outline even if envelopeMask had a gap.
+      if (preprocessedGray && chroma) {
+        let winMinX = Math.max(2, Math.round(lbl.centerX - 150));
+        let winMaxX = Math.min(w - 3, Math.round(lbl.centerX + 150));
+        let winMinY = Math.max(2, Math.round(lbl.centerY - 160));
+        let winMaxY = Math.min(h - 3, Math.round(lbl.centerY + 160));
+        let clampedLeft = false, clampedRight = false, clampedTop = false, clampedBot = false;
+        if (nearestWall.orientation === 'v') {
+          const wx = (nearestWall.x1 + nearestWall.x2) * 0.5;
+          if (lbl.centerX >= wx) { winMinX = Math.max(winMinX, Math.round(wx + 2)); clampedLeft = true; }
+          else { winMaxX = Math.min(winMaxX, Math.round(wx - 2)); clampedRight = true; }
+        } else {
+          const wy = (nearestWall.y1 + nearestWall.y2) * 0.5;
+          if (lbl.centerY >= wy) { winMinY = Math.max(winMinY, Math.round(wy + 2)); clampedTop = true; }
+          else { winMaxY = Math.min(winMaxY, Math.round(wy - 2)); clampedBot = true; }
+        }
+        const isBalcFloor = (idx: number) =>
+          !closureGrid[idx] &&
+          !(envelopeMask && envelopeMask[idx]) &&
+          (preprocessedGray[idx] < 222 || chroma[idx] > 10);
+
+        // Find seed near label center
+        let seedIdx = -1;
+        for (let r = 0; r <= 14 && seedIdx < 0; r += 2) {
+          for (let dy = -r; dy <= r && seedIdx < 0; dy += 2) {
+            for (let dx = -r; dx <= r && seedIdx < 0; dx += 2) {
+              const sx = Math.round(lbl.centerX + dx);
+              const sy = Math.round(lbl.centerY + dy);
+              if (sx >= winMinX && sx <= winMaxX && sy >= winMinY && sy <= winMaxY) {
+                const idx = sy * w + sx;
+                if (isBalcFloor(idx)) seedIdx = idx;
+              }
+            }
+          }
+        }
+
+        if (seedIdx >= 0) {
+          const localMask = new Int32Array(n);
+          const lq = new Int32Array(n);
+          let lh = 0, lt = 0;
+          lq[lt++] = seedIdx;
+          localMask[seedIdx] = 1;
+          let bMinX = w, bMaxX = 0, bMinY = h, bMaxY = 0;
+          let fX = seedIdx % w, fY = (seedIdx - fX) / w;
+          while (lh < lt) {
+            const curr = lq[lh++];
+            const cx = curr % w;
+            const cy = (curr - cx) / w;
+            if (cx < bMinX) bMinX = cx;
+            if (cx > bMaxX) bMaxX = cx;
+            if (cy < bMinY) bMinY = cy;
+            if (cy > bMaxY) bMaxY = cy;
+            if (cy < fY || (cy === fY && cx < fX)) { fX = cx; fY = cy; }
+            if (cx > winMinX && localMask[curr - 1] === 0 && isBalcFloor(curr - 1)) { localMask[curr - 1] = 1; lq[lt++] = curr - 1; }
+            if (cx < winMaxX && localMask[curr + 1] === 0 && isBalcFloor(curr + 1)) { localMask[curr + 1] = 1; lq[lt++] = curr + 1; }
+            if (cy > winMinY && localMask[curr - w] === 0 && isBalcFloor(curr - w)) { localMask[curr - w] = 1; lq[lt++] = curr - w; }
+            if (cy < winMaxY && localMask[curr + w] === 0 && isBalcFloor(curr + w)) { localMask[curr + w] = 1; lq[lt++] = curr + w; }
+          }
+          const leaked =
+            (!clampedLeft && bMinX <= winMinX + 1) ||
+            (!clampedRight && bMaxX >= winMaxX - 1) ||
+            (!clampedTop && bMinY <= winMinY + 1) ||
+            (!clampedBot && bMaxY >= winMaxY - 1);
+          if (!leaked && lt >= 350 && bMaxX - bMinX >= 18 && bMaxY - bMinY >= 18) {
+            const rawC = traceComponentContour(localMask, w, h, 1, fX, fY);
+            const simp = douglasPeuckerPx(rawC, 1.4);
+            if (simp.length >= 3) {
+              polyPx = simp;
+              areaPx = lt;
+              widthPx = bMaxX - bMinX + 1;
+              lengthPx = bMaxY - bMinY + 1;
+            }
+          }
+        }
+      }
+
+      if (!polyPx) {
+        const halfW = 72;
+        const halfH = 44;
+        let x0 = Math.max(4, Math.round(lbl.centerX - halfW));
+        let x1 = Math.min(w - 4, Math.round(lbl.centerX + halfW));
+        let y0 = Math.max(4, Math.round(lbl.centerY - halfH));
+        let y1 = Math.min(h - 4, Math.round(lbl.centerY + halfH));
+        if (nearestWall.orientation === 'v') {
+          const wx = (nearestWall.x1 + nearestWall.x2) * 0.5;
+          if (lbl.centerX >= wx) x0 = Math.max(x0, Math.round(wx + 2));
+          else x1 = Math.min(x1, Math.round(wx - 2));
+        } else {
+          const wy = (nearestWall.y1 + nearestWall.y2) * 0.5;
+          if (lbl.centerY >= wy) y0 = Math.max(y0, Math.round(wy + 2));
+          else y1 = Math.min(y1, Math.round(wy - 2));
+        }
+        if (x1 - x0 < 16) x1 = Math.min(w - 4, x0 + 60);
+        if (y1 - y0 < 16) y1 = Math.min(h - 4, y0 + 60);
+        polyPx = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        areaPx = (x1 - x0) * (y1 - y0);
+        widthPx = x1 - x0;
+        lengthPx = y1 - y0;
+      }
+
       const base = lbl.label.trim();
       const count = (labelCounts.get(base.toUpperCase()) ?? 0) + 1;
       labelCounts.set(base.toUpperCase(), count);
       rooms.push({
         id: `space_open_${rooms.length + 1}`,
         spaceType: 'open',
-        polygonPx: [
-          [x0, y0],
-          [x1, y0],
-          [x1, y1],
-          [x0, y1],
-        ],
-        areaPx: (x1 - x0) * (y1 - y0),
-        widthPx: x1 - x0,
-        lengthPx: y1 - y0,
+        polygonPx: polyPx,
+        areaPx,
+        widthPx,
+        lengthPx,
         centerX: lbl.centerX,
         centerY: lbl.centerY,
         wallIds: [nearestWall.id],
-        uncertain: true,
-        confidence: 0.72,
+        uncertain: polyPx.length <= 4,
+        confidence: polyPx.length > 4 ? 0.86 : 0.72,
         matchedLabel: {
           ...lbl,
           label: count > 1 ? `${base} ${count}` : base,
         },
-        matchingConfidence: 0.72,
+        matchingConfidence: polyPx.length > 4 ? 0.86 : 0.72,
       });
     }
   }
 
   const unmatchedLabels = roomLabels.filter((_, li) => !matchedLabelIndices.has(li));
 
-  // Match OCR Dimensions to polygons
-  for (const dim of dimensions) {
-    let target = rooms.find((r) => !r.matchedDim && pointInPolygon(dim.centerX, dim.centerY, r.polygonPx));
-    if (!target && rooms.length > 0) {
-      let bestDist = 130;
-      for (const r of rooms) {
-        if (r.matchedDim) continue;
-        const d = Math.hypot(r.centerX - dim.centerX, r.centerY - dim.centerY);
-        if (d < bestDist) {
-          bestDist = d;
-          target = r;
-        }
+  // Match OCR Dimensions to polygons (preserving multiple dimensions in multi-zone open-plan rooms)
+  const usedDimIndices = new Set<number>();
+  for (let di = 0; di < dimensions.length; di++) {
+    const dim = dimensions[di];
+    const target = rooms.find((r) => pointInPolygon(dim.centerX, dim.centerY, r.polygonPx));
+    if (target) {
+      usedDimIndices.add(di);
+      if (!target.matchedDim) {
+        target.matchedDim = dim;
+      }
+      if (!target.zoneDims) target.zoneDims = [];
+      target.zoneDims.push(dim);
+    }
+  }
+
+  for (let di = 0; di < dimensions.length; di++) {
+    if (usedDimIndices.has(di)) continue;
+    const dim = dimensions[di];
+    let target: RawRoomPolygon | undefined;
+    let bestDist = 130;
+    for (const r of rooms) {
+      if (r.matchedDim) continue;
+      const d = Math.hypot(r.centerX - dim.centerX, r.centerY - dim.centerY);
+      if (d < bestDist) {
+        bestDist = d;
+        target = r;
       }
     }
-    if (target && !target.matchedDim) {
+    if (target) {
       target.matchedDim = dim;
+      target.zoneDims = [dim];
+    }
+  }
+
+  // Associate each dimension in multi-zone rooms with its closest functional zone
+  for (const r of rooms) {
+    if (!r.zones || r.zones.length === 0 || !r.zoneDims || r.zoneDims.length === 0) continue;
+    for (const dim of r.zoneDims) {
+      let bestZone = r.zones[0];
+      let bestDist = Infinity;
+      for (const z of r.zones) {
+        if (z.matchedDim) continue;
+        const d = Math.hypot(z.label.centerX - dim.centerX, z.label.centerY - dim.centerY);
+        if (d < bestDist) {
+          bestDist = d;
+          bestZone = z;
+        }
+      }
+      if (!bestZone.matchedDim) {
+        bestZone.matchedDim = dim;
+      }
     }
   }
 

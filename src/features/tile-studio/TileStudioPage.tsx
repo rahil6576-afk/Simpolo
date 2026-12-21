@@ -1050,17 +1050,37 @@ export const TileStudioPage: React.FC = () => {
 
             {extractedRows.length > 0 && (
               <div className="bg-white border border-[#E3E5E0] rounded-xl p-4 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#202A2A]">
-                    Review Extracted Products ({extractedRows.filter((r) => r.verified).length} / {extractedRows.length} verified)
+                    Review Extracted Tiles ({extractedRows.filter((r) => r.verified).length} / {extractedRows.length} selected)
                   </span>
-                  <button
-                    onClick={() => void publishVerifiedCatalogueRows()}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#2C9B70] text-white text-xs font-medium hover:bg-[#24825D] cursor-pointer"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    Publish Verified to Library
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExtractedRows((prev) => prev.map((r) => ({ ...r, verified: true })))
+                      }
+                      className="px-2.5 py-1 rounded-md border border-[#E3E5E0] bg-white text-[11px] font-medium text-[#202A2A] hover:bg-[#F4F3EE] cursor-pointer"
+                    >
+                      Select All Tiles
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExtractedRows((prev) => prev.map((r) => ({ ...r, verified: false })))
+                      }
+                      className="px-2.5 py-1 rounded-md border border-[#E3E5E0] bg-white text-[11px] font-medium text-[#78827D] hover:bg-[#F4F3EE] cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      onClick={() => void publishVerifiedCatalogueRows()}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#2C9B70] text-white text-xs font-medium hover:bg-[#24825D] cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Publish Selected Tiles
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-2">

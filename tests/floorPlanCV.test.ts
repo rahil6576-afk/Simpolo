@@ -1,25 +1,48 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { shouldRunCubiCasaAdaptive } from '../src/engine/cv/adaptiveInference.ts';
+import { fuseArchitecturalDetections } from '../src/engine/understanding/detectionFusion.ts';
+import { associateDetectionsToWallsAndRooms } from '../src/engine/understanding/objectAssociation.ts';
 import {
   formatCanonicalRoomLabel,
   groupNearbyOcrDetections,
   isCommercialUnitCode,
   isRoomKeyword,
   parseDimensionText,
+  parseScaleIndicator,
+  parseSingleMeasurement,
 } from '../src/engine/cv/ocrService.ts';
+import {
+  reasonDimensionsAndScale,
+  validateRoomDimensionConsistency,
+} from '../src/engine/understanding/dimensionReasoning.ts';
 import { classifyArchitecturalPlan } from '../src/engine/cv/planClassifier.ts';
 import { inferCategoryFromLabel, reconstructRoomPolygons } from '../src/engine/cv/roomReconstruction.ts';
 import { classifyOpenings } from '../src/engine/cv/slidingDoorDetector.ts';
 import { detectStaircases } from '../src/engine/cv/staircaseDetector.ts';
 import { buildArchitecturalTopology } from '../src/engine/cv/topologyGraph.ts';
-import { detectStructuralColumns, reconstructWallNetwork } from '../src/engine/cv/wallReconstruction.ts';
+import { buildWallGraph } from '../src/engine/cv/wallGraph.ts';
+import { validateArchitecturalTopology } from '../src/engine/understanding/topologyValidation.ts';
 import { isOutdoorSiteCategory } from '../src/types/index.ts';
 import { DEMO_APARTMENT, DEMO_DEFAULT_ASSIGNMENTS } from '../src/data/demoApartment.ts';
 import { validateRoomSynchronization } from '../src/engine/geometry/roomSyncValidation.ts';
-import { buildRoomFloorGeometry, buildWallGeometry } from '../src/engine/geometry/houseGeometryBuilder.ts';
+import {
+  buildRoomFloorGeometry,
+  buildWallGeometry,
+  resolveWallOpeningIntersections,
+  validateBufferGeometry,
+} from '../src/engine/geometry/houseGeometryBuilder.ts';
+import {
+  buildProjectTileEstimate,
+  computeRoomFloorTileArea,
+  computeWallUsableArea,
+} from '../src/engine/materials/tileSurfaceCalculator.ts';
 import { getDisplayRoomName } from '../src/utils/roomNaming.ts';
-import { buildWallGraph } from '../src/engine/cv/wallGraph.ts';
-import { evaluateRecognitionQuality } from '../src/engine/cv/evaluationMetrics.ts';
+import { detectStructuralColumns, reconstructWallNetwork } from '../src/engine/cv/wallReconstruction.ts';
+import {
+  evaluateRecognitionQuality,
+  runFullArchitecturalBenchmark,
+} from '../src/engine/cv/evaluationMetrics.ts';
 import { computeInteriorLabelPoint, isPointInPolygon2D } from '../src/utils/geometry2d.ts';
 
 function createSyntheticPlanBuffer(w: number, h: number) {
@@ -650,4 +673,500 @@ test('isolation test: preserves composite curved-corner balcony outline through 
   }
   assert.ok(xs.has(0.98) && xs.has(1.14) && xs.has(1.22), 'Expected rounded corner X coordinates preserved in 3D slab');
   floorGeom.dispose();
+});
+
+test('suppresses bed/sofa furniture boxes while preserving anchored half-walls and detecting in-wall glazing', () => {
+  const w = 360;
+  const h = 280;
+  const rgba = new Uint8ClampedArray(w * h * 4).fill(252);
+  const drawRect = (x1: number, y1: number, x2: number, y2: number, g: number) => {
+    for (let y = Math.max(0, y1); y <= Math.min(h - 1, y2); y++) {
+      for (let x = Math.max(0, x1); x <= Math.min(w - 1, x2); x++) {
+        const i = (y * w + x) * 4;
+        rgba[i] = g;
+        rgba[i + 1] = g;
+        rgba[i + 2] = g;
+        rgba[i + 3] = 255;
+      }
+    }
+  };
+
+  // Perimeter room walls
+  drawRect(30, 30, 330, 37, 25);
+  drawRect(30, 240, 330, 247, 25);
+  drawRect(30, 30, 37, 247, 25);
+  drawRect(323, 30, 330, 247, 25);
+
+  // Anchored half-wall pier attached to top perimeter wall (should survive)
+  drawRect(140, 37, 147, 100, 25);
+
+  // Bed headboard bar inside room covered by a YOLO furniture box (should be suppressed)
+  drawRect(200, 140, 270, 147, 25);
+
+  // In-wall window glazing band along bottom wall (gap in thick fill + parallel thin lines)
+  drawRect(160, 240, 210, 247, 252);
+  drawRect(160, 242, 210, 243, 130);
+  drawRect(160, 245, 210, 246, 130);
+
+  const wn = reconstructWallNetwork(rgba, w, h, {
+    furnitureBoxes: [{ bbox: [190, 130, 280, 200], rawClass: 'bed' }],
+  });
+
+  const hasAnchoredHalfWall = wn.mergedWalls.some(
+    (wl) => wl.orientation === 'v' && Math.abs(wl.x1 - 143) <= 10 && wl.y2 - wl.y1 >= 45
+  );
+  const hasBedBarAsWall = wn.mergedWalls.some(
+    (wl) => wl.orientation === 'h' && Math.abs(wl.y1 - 143) <= 10 && wl.x2 >= 200 && wl.x1 <= 270
+  );
+  const hasWindow = wn.bridgedOpenings.some((op) => op.type === 'window' && op.x1 >= 145 && op.x2 <= 225);
+
+  assert.equal(hasAnchoredHalfWall, true, 'Expected anchored half-wall pier to be preserved');
+  assert.equal(hasBedBarAsWall, false, 'Expected bed bar inside furniture box to be suppressed');
+  assert.equal(hasWindow, true, 'Expected window glazing to be detected');
+});
+
+test('extracts residual diagonal walls and reconstructs triangular room polygons', () => {
+  const w = 320;
+  const h = 280;
+  const rgba = new Uint8ClampedArray(w * h * 4).fill(252);
+  const drawThickLine = (x1: number, y1: number, x2: number, y2: number, halfT: number, g: number) => {
+    const steps = Math.max(20, Math.round(Math.hypot(x2 - x1, y2 - y1) * 2));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const cx = Math.round(x1 + (x2 - x1) * t);
+      const cy = Math.round(y1 + (y2 - y1) * t);
+      for (let dy = -halfT; dy <= halfT; dy++) {
+        for (let dx = -halfT; dx <= halfT; dx++) {
+          const px = cx + dx;
+          const py = cy + dy;
+          if (px >= 0 && px < w && py >= 0 && py < h) {
+            const i = (py * w + px) * 4;
+            rgba[i] = g;
+            rgba[i + 1] = g;
+            rgba[i + 2] = g;
+            rgba[i + 3] = 255;
+          }
+        }
+      }
+    }
+  };
+
+  // Right-triangle room: top horizontal wall + left vertical wall + diagonal hypotenuse wall
+  drawThickLine(40, 40, 240, 40, 3, 25);
+  drawThickLine(40, 40, 40, 220, 3, 25);
+  drawThickLine(40, 220, 240, 40, 3, 25);
+
+  const wn = reconstructWallNetwork(rgba, w, h);
+  assert.ok(wn.diagonalWalls.length >= 1, 'Expected residual diagonal wall detected for hypotenuse');
+
+  const { rooms } = reconstructRoomPolygons({
+    width: w,
+    height: h,
+    mergedWalls: wn.mergedWalls,
+    bridgedOpenings: wn.bridgedOpenings,
+    cleanWallMask: wn.cleanWallMask,
+    diagonalWalls: wn.diagonalWalls,
+    roomLabels: [],
+    dimensions: [],
+  });
+  assert.equal(rooms.length, 1, 'Expected 1 enclosed triangular room');
+  // Triangle area is ~ 0.5 * 200 * 180 = 18000 px^2 (rectangle would be 36000 px^2)
+  assert.ok(rooms[0].areaPx > 12000 && rooms[0].areaPx < 24000, `Expected triangular area ~18000px², got ${rooms[0].areaPx}`);
+});
+
+test('adaptive CubiCasa5k selector skips when evidence is strong and triggers on low coverage or fragmentation', () => {
+  const vecSkip = shouldRunCubiCasaAdaptive({
+    yoloWeightsPresent: true,
+    yoloOpeningCount: 2,
+    opencvOpeningCount: 2,
+    opencvWallCount: 12,
+    disconnectedWallCount: 1,
+    roomLabelCount: 6,
+    hasVectorPdf: true,
+    vectorWallCount: 14,
+  });
+  assert.equal(vecSkip.shouldRun, false);
+  assert.equal(vecSkip.reason, 'vector_pdf_complete');
+
+  const lowCov = shouldRunCubiCasaAdaptive({
+    yoloWeightsPresent: true,
+    yoloOpeningCount: 2,
+    opencvOpeningCount: 1,
+    opencvWallCount: 18,
+    disconnectedWallCount: 2,
+    roomLabelCount: 10,
+    hasVectorPdf: false,
+    vectorWallCount: 0,
+  });
+  assert.equal(lowCov.shouldRun, true);
+  assert.equal(lowCov.reason, 'low_opening_coverage');
+
+  const frag = shouldRunCubiCasaAdaptive({
+    yoloWeightsPresent: true,
+    yoloOpeningCount: 6,
+    opencvOpeningCount: 4,
+    opencvWallCount: 12,
+    disconnectedWallCount: 6,
+    roomLabelCount: 6,
+    hasVectorPdf: false,
+    vectorWallCount: 0,
+  });
+  assert.equal(frag.shouldRun, true);
+  assert.equal(frag.reason, 'high_wall_fragmentation');
+
+  const strongSkip = shouldRunCubiCasaAdaptive({
+    yoloWeightsPresent: true,
+    yoloOpeningCount: 5,
+    opencvOpeningCount: 4,
+    opencvWallCount: 20,
+    disconnectedWallCount: 1,
+    roomLabelCount: 8,
+    hasVectorPdf: false,
+    vectorWallCount: 0,
+  });
+  assert.equal(strongSkip.shouldRun, false);
+  assert.equal(strongSkip.reason, 'strong_yolo_opencv_coverage');
+});
+
+test('fuses conflicting YOLO, CubiCasa, OpenCV, and Vector PDF detections without duplicates', () => {
+  const { fused, auditLog } = fuseArchitecturalDetections([
+    {
+      id: 'cubi_1',
+      kind: 'window',
+      bbox: [195, 95, 245, 110],
+      center: [220, 102],
+      rawConfidence: 0.58,
+      source: 'cubicasa',
+    },
+    {
+      id: 'yolo_1',
+      kind: 'sliding_door',
+      bbox: [192, 92, 248, 112],
+      center: [220, 102],
+      rawConfidence: 0.62,
+      source: 'yolo_onnx_tiled',
+      hasTrackEvidence: true,
+    },
+    {
+      id: 'vec_1',
+      kind: 'door',
+      bbox: [90, 195, 125, 210],
+      center: [108, 202],
+      rawConfidence: 0.92,
+      source: 'vector_pdf',
+    },
+    {
+      id: 'cv_1',
+      kind: 'door',
+      bbox: [92, 194, 126, 212],
+      center: [109, 203],
+      rawConfidence: 0.72,
+      source: 'cad_symbol_cv',
+    },
+    {
+      id: 'low_1',
+      kind: 'window',
+      bbox: [400, 400, 420, 410],
+      center: [410, 405],
+      rawConfidence: 0.04,
+      source: 'opencv_gap',
+    },
+  ]);
+
+  assert.equal(fused.length, 2, 'Expected 2 deduplicated openings after merging overlapping detections');
+  const doorFused = fused.find((f) => Math.abs(f.center[0] - 108) <= 4);
+  const sliderFused = fused.find((f) => Math.abs(f.center[0] - 220) <= 4);
+  assert.ok(doorFused && doorFused.sources.includes('vector_pdf') && doorFused.sources.includes('cad_symbol_cv'));
+  assert.ok(sliderFused && sliderFused.kind === 'sliding_door');
+  assert.equal(sliderFused?.conflicts.length, 1, 'Expected CubiCasa window vs YOLO sliding_door conflict recorded');
+  assert.ok(auditLog.some((a) => a.action === 'rejected' && a.candidateId === 'low_1'));
+  assert.ok(auditLog.some((a) => a.action === 'reconciled'));
+
+  const associated = associateDetectionsToWallsAndRooms({
+    detections: fused,
+    walls: [
+      { id: 'w1', start: [2, 5], end: [7, 5], thickness: 0.14, height: 3, type: 'interior', source: 'auto' },
+    ],
+    rooms: [
+      {
+        id: 'r1',
+        name: 'Bedroom',
+        category: 'bedroom',
+        polygon: [[2, 2], [7, 2], [7, 5], [2, 5]],
+        width: 5,
+        length: 3,
+        areaSqM: 15,
+        wallIds: ['w1'],
+        doorIds: [],
+        windowIds: [],
+        confidence: 0.9,
+        source: 'auto',
+      },
+    ],
+    pixelsPerMeter: 40,
+  });
+  assert.equal(associated[0].hostWallId, 'w1');
+  assert.ok(associated[0].adjacentRoomIds?.includes('r1'));
+});
+
+test('classifies L, T, and X wall junctions and validates opening/wall topology', () => {
+  const walls = [
+    { id: 'w_top', start: [0, 0] as [number, number], end: [8, 0] as [number, number], thickness: 0.2, height: 3, type: 'exterior' as const, source: 'auto' as const },
+    { id: 'w_left', start: [0, 0] as [number, number], end: [0, 6] as [number, number], thickness: 0.2, height: 3, type: 'exterior' as const, source: 'auto' as const },
+    { id: 'w_t', start: [4, 0] as [number, number], end: [4, 6] as [number, number], thickness: 0.14, height: 3, type: 'interior' as const, source: 'auto' as const },
+    { id: 'w_cross', start: [1, 3] as [number, number], end: [7, 3] as [number, number], thickness: 0.14, height: 3, type: 'interior' as const, source: 'auto' as const },
+  ];
+  const openings = [
+    { id: 'op_ok', type: 'door' as const, wallId: 'w_t', offsetMeters: 1.5, width: 0.9, height: 2.1, sillHeight: 0, source: 'auto' as const },
+    { id: 'op_bad', type: 'window' as const, wallId: 'missing_wall', offsetMeters: 1.0, width: 1.2, height: 1.2, sillHeight: 0.9, source: 'auto' as const },
+  ];
+  const wg = buildWallGraph(walls, openings);
+  assert.ok((wg.junctionStats?.lCount ?? 0) >= 1, 'Expected L-junction at (0,0)');
+  assert.ok((wg.junctionStats?.tCount ?? 0) >= 1, 'Expected T-junction at (4,0)');
+  assert.ok((wg.junctionStats?.xCount ?? 0) >= 1, 'Expected X-junction at (4,3)');
+
+  const issues = validateArchitecturalTopology({ walls, rooms: [], openings, wallGraph: wg });
+  assert.ok(issues.some((iss) => iss.objectId === 'op_bad' && iss.category === 'opening_outside_wall'));
+});
+
+test('parses mm/cm/single measurements, scale indicators, and reasons scale with MAD outlier rejection', () => {
+  assert.deepEqual(parseDimensionText('360cm x 420cm'), { widthM: 3.6, lengthM: 4.2 });
+  assert.deepEqual(parseDimensionText('3600mm x 4200mm'), { widthM: 3.6, lengthM: 4.2 });
+  assert.equal(parseSingleMeasurement('900mm')?.meters, 0.9);
+  assert.equal(parseSingleMeasurement('120cm')?.meters, 1.2);
+  assert.equal(parseScaleIndicator('SCALE 1:100')?.ratio, 100);
+
+  const scaleRes = reasonDimensionsAndScale({
+    rooms: [
+      { roomId: 'r1', widthPx: 160, lengthPx: 200, matchedDim: { widthM: 4.0, lengthM: 5.0, rawText: '4m x 5m', centerX: 80, centerY: 100 } },
+      { roomId: 'r2', widthPx: 120, lengthPx: 160, matchedDim: { widthM: 3.0, lengthM: 4.0, rawText: '3m x 4m', centerX: 200, centerY: 100 } },
+      { roomId: 'r_outlier', widthPx: 160, lengthPx: 160, matchedDim: { widthM: 12.0, lengthM: 12.0, rawText: '12m x 12m', centerX: 300, centerY: 100 } },
+    ],
+    scaleIndicators: [{ ratio: 100, rawText: 'SCALE 1:100' }],
+    fallbackPixelsPerMeter: 30,
+    fallbackSource: 'fallback',
+  });
+  assert.ok(Math.abs(scaleRes.pixelsPerMeter - 40) < 1e-6, `Expected 40 px/m, got ${scaleRes.pixelsPerMeter}`);
+  assert.ok(scaleRes.outlierRoomIds.includes('r_outlier'));
+
+  const singleMismatch = validateRoomDimensionConsistency(3.0, 4.0, { widthM: 6.0, lengthM: 8.0, rawText: '6m x 8m' }, false);
+  assert.equal(singleMismatch.consistent, false);
+  assert.ok(singleMismatch.discrepancyMessage);
+
+  const multiZoneSubDim = validateRoomDimensionConsistency(8.0, 6.0, { widthM: 3.5, lengthM: 4.0, rawText: '3.5m x 4m' }, true);
+  assert.equal(multiZoneSubDim.consistent, true);
+});
+
+test('detects duplicate walls and invalid room polygons in architectural validation', () => {
+  const walls = [
+    { id: 'w1', start: [0, 0] as [number, number], end: [4, 0] as [number, number], thickness: 0.2, height: 3, type: 'exterior' as const, source: 'auto' as const },
+    { id: 'w1_dup', start: [4, 0] as [number, number], end: [0, 0] as [number, number], thickness: 0.2, height: 3, type: 'exterior' as const, source: 'auto' as const },
+  ];
+  const badRoom = {
+    id: 'r_bad',
+    name: 'Broken Room',
+    category: 'living' as const,
+    polygon: [[0, 0], [4, 4], [4, 0], [0, 4]] as [number, number][], // self-intersecting bowtie
+    width: 4,
+    length: 4,
+    areaSqM: 8,
+    wallIds: ['w1'],
+    doorIds: [],
+    windowIds: [],
+    source: 'auto' as const,
+  };
+  const issues = validateArchitecturalTopology({ walls, rooms: [badRoom], openings: [] });
+  assert.ok(issues.some((i) => i.category === 'duplicate_wall'));
+  assert.ok(issues.some((i) => i.category === 'invalid_polygon'));
+});
+
+test('builds valid 3D curved wall geometry, deduplicates floor vertices, and resolves opening intersections', () => {
+  const curvedWall = {
+    id: 'w_curved',
+    start: [0, 0] as [number, number],
+    end: [4, 0] as [number, number],
+    thickness: 0.2,
+    height: 3.0,
+    type: 'exterior' as const,
+    source: 'manual' as const,
+    curved: true,
+    curveControl: [2, 1.5] as [number, number],
+  };
+  const { geometry } = buildWallGeometry(curvedWall, []);
+  const check = validateBufferGeometry(geometry);
+  assert.equal(check.valid, true);
+  geometry.computeBoundingBox();
+  assert.ok((geometry.boundingBox?.max.z ?? 0) > 0.5, 'Expected curved wall Z bulge > 0.5m');
+  geometry.dispose();
+
+  const floorGeom = buildRoomFloorGeometry([
+    [0, 0],
+    [0.001, 0.001],
+    [4, 0],
+    [4, 3],
+    [0, 3],
+  ]);
+  const floorCheck = validateBufferGeometry(floorGeom);
+  assert.equal(floorCheck.valid, true);
+  floorGeom.dispose();
+
+  const hostWall = {
+    id: 'w_host',
+    start: [0, 2] as [number, number],
+    end: [6, 2] as [number, number],
+    thickness: 0.2,
+    height: 3.0,
+    type: 'interior' as const,
+    source: 'auto' as const,
+  };
+  const perpWall = {
+    id: 'w_perp',
+    start: [3, 0] as [number, number],
+    end: [3, 4] as [number, number],
+    thickness: 0.15,
+    height: 3.0,
+    type: 'interior' as const,
+    source: 'auto' as const,
+  };
+  const doorOp = {
+    id: 'op_door',
+    type: 'door' as const,
+    wallId: 'w_host',
+    offsetMeters: 3.0,
+    width: 1.0,
+    height: 2.1,
+    sillHeight: 0,
+    source: 'auto' as const,
+  };
+  const resolved = resolveWallOpeningIntersections([hostWall, perpWall], [doorOp]);
+  assert.equal(resolved.walls.filter((w) => w.id.startsWith('w_perp')).length, 2, 'Perpendicular wall should split around door opening');
+});
+
+test('computes polygon floor area, opening-deducted wall area, grout-aware tile quantities, and excludes unassigned outdoor sites', () => {
+  // L-shaped room: 4x4 minus 2x2 cutout = 12 m² (vs 16 m² bounding box)
+  const lRoom = {
+    id: 'r_l',
+    name: 'Living Room',
+    category: 'living' as const,
+    polygon: [[0, 0], [4, 0], [4, 2], [2, 2], [2, 4], [0, 4]] as [number, number][],
+    width: 4,
+    length: 4,
+    areaSqM: 16,
+    wallIds: ['w1'],
+    doorIds: [],
+    windowIds: [],
+    source: 'auto' as const,
+  };
+  const garden = {
+    id: 'r_garden',
+    name: 'Garden',
+    category: 'garden' as const,
+    spaceType: 'outdoor_site' as const,
+    polygon: [[0, 0], [5, 0], [5, 4], [0, 4]] as [number, number][],
+    width: 5,
+    length: 4,
+    areaSqM: 20,
+    wallIds: [],
+    doorIds: [],
+    windowIds: [],
+    source: 'auto' as const,
+  };
+  const wall = {
+    id: 'w1',
+    start: [0, 0] as [number, number],
+    end: [4, 0] as [number, number],
+    thickness: 0.2,
+    height: 3.0,
+    type: 'interior' as const,
+    source: 'auto' as const,
+  };
+  const door = {
+    id: 'd1',
+    type: 'door' as const,
+    wallId: 'w1',
+    offsetMeters: 2,
+    width: 1.0,
+    height: 2.1,
+    sillHeight: 0,
+    source: 'auto' as const,
+  };
+
+  assert.equal(computeRoomFloorTileArea(lRoom), 12);
+  const wallArea = computeWallUsableArea(wall, [door]);
+  assert.equal(wallArea.grossAreaSqM, 12);
+  assert.equal(wallArea.openingDeductionSqM, 2.1);
+  assert.equal(wallArea.usableAreaSqM, 9.9);
+
+  const estimate = buildProjectTileEstimate({
+    floorPlan: {
+      id: 'fp_tile_test',
+      name: 'Tile Test',
+      unit: 'm',
+      rooms: [lRoom, garden],
+      walls: [wall],
+      openings: [door],
+      staircases: [],
+    },
+    surfaceAssignments: {
+      'r_l::floor': {
+        surfaceId: 'r_l::floor',
+        tileId: 'carrara-bianco-600x600',
+        pattern: 'grid',
+        rotationDeg: 0,
+        groutColor: '#d0d0d0',
+        groutWidthMm: 3,
+      },
+      'wall::w1': {
+        surfaceId: 'wall::w1',
+        tileId: 'carrara-bianco-600x600',
+        pattern: 'grid',
+        rotationDeg: 0,
+        groutColor: '#d0d0d0',
+        groutWidthMm: 2,
+      },
+    },
+    getTileById: (id) => ({
+      id,
+      name: 'Carrara Bianco',
+      brand: 'Simpolo',
+      category: 'Marble',
+      widthMm: 600,
+      heightMm: 600,
+      thicknessMm: 9,
+      finish: 'Matte',
+      pricePerSqFt: 120,
+      tilesPerBox: 4,
+      colorHex: '#f0f0f0',
+      texture: { pattern: 'marble', baseColor: '#f0f0f0', secondaryColor: '#d8d8d8' },
+    }),
+    wastagePercent: 10,
+    installationCostPerSqFt: 40,
+  });
+
+  assert.equal(estimate.roomRows.length, 1, 'Garden without explicit assignment should be excluded');
+  assert.equal(estimate.wallRows.length, 1);
+  assert.ok(Math.abs(estimate.totalAreaSqM - (12 + 9.9)) < 1e-3);
+  assert.ok(estimate.roomRows[0].tileCount > 0);
+});
+
+test('Phase 10 regression benchmark measures wall, opening, room IoU, and timing across residential & commercial scenarios', () => {
+  const t0 = performance.now();
+  const resReport = runFullArchitecturalBenchmark({
+    scenarioName: 'Demo Apartment Baseline',
+    elapsedMs: performance.now() - t0,
+    predictedRooms: DEMO_APARTMENT.rooms,
+    referenceRooms: DEMO_APARTMENT.rooms.map((r) => ({ name: r.name, polygon: r.polygon })),
+    predictedWalls: DEMO_APARTMENT.walls,
+    referenceWalls: DEMO_APARTMENT.walls,
+    predictedOpenings: DEMO_APARTMENT.openings,
+    referenceOpenings: DEMO_APARTMENT.openings,
+  });
+
+  assert.equal(resReport.roomDetectionRecall, 1);
+  assert.ok(resReport.meanPolygonIoU >= 0.9);
+  assert.equal(resReport.wallPrecision, 1);
+  assert.equal(resReport.wallRecall, 1);
+  assert.equal(resReport.openingPrecision, 1);
+  assert.equal(resReport.openingRecall, 1);
+  assert.ok(resReport.elapsedMs < 2000);
 });

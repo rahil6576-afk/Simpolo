@@ -10,10 +10,11 @@ import uuid
 from typing import Any, Dict, List
 import cv2
 import numpy as np
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from cubicasa_adapter import get_cubicasa_status, infer_cubicasa_from_bgr
+from catalogue_extractor import extract_tile_catalogue_pdf
 from curve_detector import detect_curves_and_diagonals
 from ocr_room_matcher import associate_ocr_to_polygons
 from vector_pdf_extractor import extract_vector_pdf_elements
@@ -192,6 +193,24 @@ def vector_pdf(payload: Dict[str, Any]) -> Dict[str, Any]:
     target_height = int(payload.get("targetHeight", 960))
     raw_pdf = base64.b64decode(pdf_b64.split(",", 1)[-1])
     return extract_vector_pdf_elements(raw_pdf, page_index, target_width, target_height)
+
+
+@app.post("/catalogue-pdf")
+def catalogue_pdf(payload: Dict[str, Any]) -> Dict[str, Any]:
+    pdf_b64 = payload.get("pdfBase64", "")
+    file_name = str(payload.get("fileName", "catalogue.pdf"))
+    if not pdf_b64:
+        raise HTTPException(status_code=400, detail="pdfBase64 is required")
+    raw_pdf = base64.b64decode(pdf_b64.split(",", 1)[-1])
+    return extract_tile_catalogue_pdf(raw_pdf, file_name=file_name, ocr_fn=_get_rapid_ocr())
+
+
+@app.post("/catalogue-pdf-upload")
+async def catalogue_pdf_upload(file: UploadFile = File(...)) -> Dict[str, Any]:
+    raw_pdf = await file.read()
+    if not raw_pdf:
+        raise HTTPException(status_code=400, detail="Empty PDF file")
+    return extract_tile_catalogue_pdf(raw_pdf, file_name=file.filename or "catalogue.pdf", ocr_fn=_get_rapid_ocr())
 
 
 @app.post("/analyze-associations")

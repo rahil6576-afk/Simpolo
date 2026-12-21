@@ -1,4 +1,4 @@
-import type { Point2D, RoomData } from '../../types';
+import type { OpeningData, Point2D, RoomData, WallData } from '../../types';
 import { computePolygonArea, computePolygonBounds, isPointInPolygon2D } from '../../utils/geometry2d.ts';
 
 export interface RecognitionEvaluationReport {
@@ -8,6 +8,18 @@ export interface RecognitionEvaluationReport {
   meanPolygonIoU: number;
   nameAssociationAccuracy: number;
   floorCoverageRatio: number;
+}
+
+export interface WallOpeningEvaluationReport {
+  wallPrecision: number;
+  wallRecall: number;
+  openingPrecision: number;
+  openingRecall: number;
+}
+
+export interface FullArchitecturalBenchmarkReport extends RecognitionEvaluationReport, WallOpeningEvaluationReport {
+  scenarioName: string;
+  elapsedMs: number;
 }
 
 /**
@@ -98,5 +110,105 @@ export function evaluateRecognitionQuality(
     nameAssociationAccuracy: matchedRooms > 0 ? Number((nameMatches / matchedRooms).toFixed(3)) : 0,
     floorCoverageRatio:
       refTotalArea > 0 ? Number(Math.min(1.5, predTotalArea / refTotalArea).toFixed(3)) : 0,
+  };
+}
+
+function wallsMatch(a: WallData, b: WallData, tolM = 0.35): boolean {
+  const fwd =
+    Math.hypot(a.start[0] - b.start[0], a.start[1] - b.start[1]) <= tolM &&
+    Math.hypot(a.end[0] - b.end[0], a.end[1] - b.end[1]) <= tolM;
+  const rev =
+    Math.hypot(a.start[0] - b.end[0], a.start[1] - b.end[1]) <= tolM &&
+    Math.hypot(a.end[0] - b.start[0], a.end[1] - b.start[1]) <= tolM;
+  return fwd || rev;
+}
+
+function openingCenter(op: OpeningData, walls: WallData[]): Point2D | null {
+  const w = walls.find((wl) => wl.id === op.wallId);
+  if (!w) return null;
+  const dx = w.end[0] - w.start[0];
+  const dz = w.end[1] - w.start[1];
+  const len = Math.max(0.05, Math.hypot(dx, dz));
+  return [w.start[0] + (dx / len) * op.offsetMeters, w.start[1] + (dz / len) * op.offsetMeters];
+}
+
+export function evaluateWallAndOpeningMetrics(options: {
+  predictedWalls: WallData[];
+  referenceWalls: WallData[];
+  predictedOpenings: OpeningData[];
+  referenceOpenings: OpeningData[];
+  wallTolM?: number;
+  openingTolM?: number;
+}): WallOpeningEvaluationReport {
+  const {
+    predictedWalls,
+    referenceWalls,
+    predictedOpenings,
+    referenceOpenings,
+    wallTolM = 0.35,
+    openingTolM = 0.5,
+  } = options;
+
+  let matchedRefWalls = 0;
+  for (const rw of referenceWalls) {
+    if (predictedWalls.some((pw) => wallsMatch(pw, rw, wallTolM))) matchedRefWalls++;
+  }
+  let matchedPredWalls = 0;
+  for (const pw of predictedWalls) {
+    if (referenceWalls.some((rw) => wallsMatch(pw, rw, wallTolM))) matchedPredWalls++;
+  }
+
+  let matchedRefOps = 0;
+  for (const ro of referenceOpenings) {
+    const rc = openingCenter(ro, referenceWalls);
+    if (!rc) continue;
+    const hit = predictedOpenings.some((po) => {
+      const pc = openingCenter(po, predictedWalls);
+      return pc ? Math.hypot(pc[0] - rc[0], pc[1] - rc[1]) <= openingTolM : false;
+    });
+    if (hit) matchedRefOps++;
+  }
+
+  let matchedPredOps = 0;
+  for (const po of predictedOpenings) {
+    const pc = openingCenter(po, predictedWalls);
+    if (!pc) continue;
+    const hit = referenceOpenings.some((ro) => {
+      const rc = openingCenter(ro, referenceWalls);
+      return rc ? Math.hypot(pc[0] - rc[0], pc[1] - rc[1]) <= openingTolM : false;
+    });
+    if (hit) matchedPredOps++;
+  }
+
+  return {
+    wallPrecision: predictedWalls.length > 0 ? Number((matchedPredWalls / predictedWalls.length).toFixed(3)) : 1,
+    wallRecall: referenceWalls.length > 0 ? Number((matchedRefWalls / referenceWalls.length).toFixed(3)) : 1,
+    openingPrecision: predictedOpenings.length > 0 ? Number((matchedPredOps / predictedOpenings.length).toFixed(3)) : 1,
+    openingRecall: referenceOpenings.length > 0 ? Number((matchedRefOps / referenceOpenings.length).toFixed(3)) : 1,
+  };
+}
+
+export function runFullArchitecturalBenchmark(options: {
+  scenarioName: string;
+  elapsedMs: number;
+  predictedRooms: RoomData[];
+  referenceRooms: { name: string; polygon: Point2D[] }[];
+  predictedWalls: WallData[];
+  referenceWalls: WallData[];
+  predictedOpenings: OpeningData[];
+  referenceOpenings: OpeningData[];
+}): FullArchitecturalBenchmarkReport {
+  const roomMetrics = evaluateRecognitionQuality(options.predictedRooms, options.referenceRooms);
+  const wallOpMetrics = evaluateWallAndOpeningMetrics({
+    predictedWalls: options.predictedWalls,
+    referenceWalls: options.referenceWalls,
+    predictedOpenings: options.predictedOpenings,
+    referenceOpenings: options.referenceOpenings,
+  });
+  return {
+    scenarioName: options.scenarioName,
+    elapsedMs: Number(options.elapsedMs.toFixed(2)),
+    ...roomMetrics,
+    ...wallOpMetrics,
   };
 }

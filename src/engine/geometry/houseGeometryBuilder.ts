@@ -6,15 +6,31 @@ import type { OpeningData, Point2D, WallData } from '../../types';
  * with exact world-meter UVs (1 UV unit = 1 meter).
  */
 export function buildRoomFloorGeometry(polygon: Point2D[]): THREE.BufferGeometry {
-  if (polygon.length < 3) {
+  const cleanPoly: Point2D[] = [];
+  for (const pt of polygon) {
+    const prev = cleanPoly[cleanPoly.length - 1];
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) > 0.005) {
+      cleanPoly.push(pt);
+    }
+  }
+  if (
+    cleanPoly.length > 2 &&
+    Math.hypot(
+      cleanPoly[0][0] - cleanPoly[cleanPoly.length - 1][0],
+      cleanPoly[0][1] - cleanPoly[cleanPoly.length - 1][1]
+    ) <= 0.005
+  ) {
+    cleanPoly.pop();
+  }
+  if (cleanPoly.length < 3) {
     return new THREE.BufferGeometry();
   }
 
   const shape = new THREE.Shape();
   // Map (x, z) -> (x, -z) in 2D shape space so rotateX(-PI/2) places it at (x, 0, z)
-  shape.moveTo(polygon[0][0], -polygon[0][1]);
-  for (let i = 1; i < polygon.length; i++) {
-    shape.lineTo(polygon[i][0], -polygon[i][1]);
+  shape.moveTo(cleanPoly[0][0], -cleanPoly[0][1]);
+  for (let i = 1; i < cleanPoly.length; i++) {
+    shape.lineTo(cleanPoly[i][0], -cleanPoly[i][1]);
   }
   shape.closePath();
 
@@ -51,6 +67,71 @@ export function buildWallGeometry(
   const dz = wall.end[1] - wall.start[1];
   const length = Math.max(0.05, Math.hypot(dx, dz));
   const angleRad = Math.atan2(dz, dx);
+
+  if (wall.curved && wall.curveControl) {
+    const segments = 16;
+    const cosA = Math.cos(-angleRad);
+    const sinA = Math.sin(-angleRad);
+    const toLocal = (wx: number, wz: number): [number, number] => {
+      const rx = wx - wall.start[0];
+      const rz = wz - wall.start[1];
+      return [rx * cosA - rz * sinA, rx * sinA + rz * cosA];
+    };
+    const [cx, cz] = toLocal(wall.curveControl[0], wall.curveControl[1]);
+    const [ex, ez] = toLocal(wall.end[0], wall.end[1]);
+
+    const pts: [number, number][] = [];
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const mt = 1 - t;
+      pts.push([
+        2 * mt * t * cx + t * t * ex,
+        2 * mt * t * cz + t * t * ez,
+      ]);
+    }
+
+    const halfThick = wall.thickness * 0.5;
+    const leftPts: [number, number][] = [];
+    const rightPts: [number, number][] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const prev = pts[Math.max(0, i - 1)];
+      const next = pts[Math.min(pts.length - 1, i + 1)];
+      const tx = next[0] - prev[0];
+      const tz = next[1] - prev[1];
+      const tLen = Math.max(1e-5, Math.hypot(tx, tz));
+      const nx = -tz / tLen;
+      const nz = tx / tLen;
+      leftPts.push([pts[i][0] + nx * halfThick, pts[i][1] + nz * halfThick]);
+      rightPts.push([pts[i][0] - nx * halfThick, pts[i][1] - nz * halfThick]);
+    }
+
+    const shape = new THREE.Shape();
+    shape.moveTo(leftPts[0][0], -leftPts[0][1]);
+    for (let i = 1; i < leftPts.length; i++) {
+      shape.lineTo(leftPts[i][0], -leftPts[i][1]);
+    }
+    for (let i = rightPts.length - 1; i >= 0; i--) {
+      shape.lineTo(rightPts[i][0], -rightPts[i][1]);
+    }
+    shape.closePath();
+
+    const extrudeGeom = new THREE.ExtrudeGeometry(shape, {
+      depth: wall.height,
+      bevelEnabled: false,
+      curveSegments: 1,
+    });
+    extrudeGeom.rotateX(-Math.PI / 2);
+    const nonIndexed = extrudeGeom.index ? extrudeGeom.toNonIndexed() : extrudeGeom;
+    nonIndexed.computeVertexNormals();
+    const pos = nonIndexed.attributes.position;
+    const uvs = new Float32Array(pos.count * 2);
+    for (let i = 0; i < pos.count; i++) {
+      uvs[i * 2] = pos.getX(i);
+      uvs[i * 2 + 1] = pos.getY(i);
+    }
+    nonIndexed.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    return { geometry: nonIndexed, length, angleRad };
+  }
 
   const halfThick = wall.thickness * 0.5;
   const shape = new THREE.Shape();
@@ -309,4 +390,33 @@ export function resolveWallOpeningIntersections(
   }
 
   return { walls: resolvedWalls, openingsByWall };
+}
+
+/**
+ * Validates that a generated Three.js BufferGeometry has finite positions and UVs
+ * before rendering or GLB export.
+ */
+export function validateBufferGeometry(geom: THREE.BufferGeometry): {
+  valid: boolean;
+  vertexCount: number;
+  reason?: string;
+} {
+  const pos = geom.attributes.position;
+  if (!pos || pos.count < 3) {
+    return { valid: false, vertexCount: pos?.count ?? 0, reason: 'Insufficient vertices' };
+  }
+  for (let i = 0; i < pos.count; i++) {
+    if (!Number.isFinite(pos.getX(i)) || !Number.isFinite(pos.getY(i)) || !Number.isFinite(pos.getZ(i))) {
+      return { valid: false, vertexCount: pos.count, reason: 'Non-finite vertex position' };
+    }
+  }
+  const uv = geom.attributes.uv;
+  if (uv) {
+    for (let i = 0; i < uv.count; i++) {
+      if (!Number.isFinite(uv.getX(i)) || !Number.isFinite(uv.getY(i))) {
+        return { valid: false, vertexCount: pos.count, reason: 'Non-finite UV coordinate' };
+      }
+    }
+  }
+  return { valid: true, vertexCount: pos.count };
 }

@@ -44,10 +44,9 @@ function detectSku(text: string): string {
   return m ? m[1] : '';
 }
 
-/**
- * Reads a PDF tile catalogue, extracts product names, SKUs, dimensions, finishes,
- * and crops real swatch images from the rendered PDF pages for admin review.
- */
+const NON_TILE_RE =
+  /\b(index|table\s+of\s+contents|contents|page\s*\d+|www\.|https?:\/\/|phone|tel|fax|email|address|showroom|copyright|all\s+rights\s+reserved|application\s+view|room\s+view)\b/i;
+
 export async function parseTileCataloguePdf(
   file: File,
   onProgress?: (pct: number) => void
@@ -55,6 +54,36 @@ export async function parseTileCataloguePdf(
   pageCount: number;
   products: ExtractedCatalogueTile[];
 }> {
+  // Prefer backend PyMuPDF swatch-only extractor via multipart upload (handles large PDFs cleanly)
+  try {
+    onProgress?.(20);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 120000);
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const res = await fetch('http://127.0.0.1:8000/catalogue-pdf-upload', {
+      method: 'POST',
+      body: form,
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        pageCount?: number;
+        products?: ExtractedCatalogueTile[];
+      };
+      onProgress?.(100);
+      if (Array.isArray(data.products)) {
+        return {
+          pageCount: data.pageCount ?? 1,
+          products: data.products,
+        };
+      }
+    }
+  } catch {
+    // Fallback to client-side pdfjs-dist extraction
+  }
+
   const buffer = await file.arrayBuffer();
   const pdf = await getDocument({ data: buffer }).promise;
   const pageCount = pdf.numPages;
@@ -95,7 +124,7 @@ export async function parseTileCataloguePdf(
     let pageCandidates = 0;
     for (const cluster of clusters) {
       const joined = cluster.map((c) => c.text).join(' ');
-      if (joined.length < 4) continue;
+      if (joined.length < 4 || NON_TILE_RE.test(joined)) continue;
       const dims = detectDimensions(joined);
       const sku = detectSku(joined);
       const finish = detectFinish(joined);
@@ -138,37 +167,6 @@ export async function parseTileCataloguePdf(
       pageCandidates++;
     }
 
-    // Fallback: if page had no text-matched clusters, extract page preview as 1 unverified draft
-    if (pageCandidates === 0) {
-      const thumb = document.createElement('canvas');
-      thumb.width = 256;
-      thumb.height = 256;
-      const tCtx = thumb.getContext('2d')!;
-      const cropSide = Math.min(canvas.width, canvas.height) * 0.55;
-      tCtx.drawImage(
-        canvas,
-        (canvas.width - cropSide) / 2,
-        (canvas.height - cropSide) / 2,
-        cropSide,
-        cropSide,
-        0,
-        0,
-        256,
-        256
-      );
-      products.push({
-        tempId: `cat_${p}_fallback_${Date.now()}`,
-        name: `${baseCollectionName} Page ${p}`,
-        sku: '',
-        collectionName: baseCollectionName,
-        manufacturer: '',
-        category: 'Ceramic & Porcelain',
-        materialType: '',
-        pageNumber: p,
-        imageDataUrl: thumb.toDataURL('image/png'),
-        verified: false,
-      });
-    }
   }
 
   return { pageCount, products };

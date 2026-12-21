@@ -24,6 +24,7 @@ export interface WallReconstructionResult {
   width: number;
   height: number;
   preprocessedGray: Uint8Array;
+  chroma: Uint8Array;
   thresholdMask: Uint8Array;
   cleanWallMask: Uint8Array;
   envelopeMask: Uint8Array;
@@ -31,9 +32,11 @@ export interface WallReconstructionResult {
   thresholdDividers: { x1: number; y1: number; x2: number; y2: number }[];
   rawSegments: { x1: number; y1: number; x2: number; y2: number }[];
   mergedWalls: ReconstructedSegment[];
+  diagonalWalls: { x1: number; y1: number; x2: number; y2: number; thickness: number }[];
   bridgedOpenings: BridgedOpening[];
   duplicatesRemoved: number;
   furnitureFragmentsFiltered: number;
+  medianWallThicknessPx: number;
 }
 
 /**
@@ -489,11 +492,31 @@ function dilateDirectional(mask: Uint8Array, w: number, h: number, rx: number, r
 export function reconstructWallNetwork(
   rgba: Uint8ClampedArray,
   w: number,
-  h: number
+  h: number,
+  options?: {
+    furnitureBoxes?: { bbox: [number, number, number, number]; rawClass?: string }[];
+  }
 ): WallReconstructionResult {
   const { preprocessedGray, chroma, thresholdMask, cleanWallMask, envelopeBoundaryMask, neutralThinMask } = preprocessFloorPlan(rgba, w, h);
 
   const structuralMask = buildStructuralWallMask(cleanWallMask, w, h);
+
+  // Suppress interior bed/sofa/table pixels from structuralMask (inset 5px so adjacent walls remain intact)
+  if (options?.furnitureBoxes && options.furnitureBoxes.length > 0) {
+    for (const fb of options.furnitureBoxes) {
+      const [bx0, by0, bx1, by1] = fb.bbox;
+      const x0 = Math.max(0, Math.round(bx0) + 5);
+      const y0 = Math.max(0, Math.round(by0) + 5);
+      const x1 = Math.min(w - 1, Math.round(bx1) - 5);
+      const y1 = Math.min(h - 1, Math.round(by1) - 5);
+      if (x1 <= x0 || y1 <= y0) continue;
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          structuralMask[y * w + x] = 0;
+        }
+      }
+    }
+  }
 
   const closedH = dilateDirectional(structuralMask, w, h, 2, 0);
   const closedV = dilateDirectional(structuralMask, w, h, 0, 2);
@@ -643,9 +666,38 @@ export function reconstructWallNetwork(
       }
     }
     const len = Math.hypot(a.x2 - a.x1, a.y2 - a.y1);
-    if (!connected && len < 80 && a.thickness < 5) {
-      furnitureFragmentsFiltered++;
-      continue;
+    if (!connected && !a.isExterior && len < 220 && a.thickness < 10) {
+      // Check if an unanchored interior bar sits next to thin furniture/cushion lines in neutralThinMask
+      let adjacentThinHits = 0;
+      const samples = Math.max(6, Math.round(len / 4));
+      for (let s = 1; s < samples; s++) {
+        const t = s / samples;
+        const sx = Math.round(a.x1 + (a.x2 - a.x1) * t);
+        const sy = Math.round(a.y1 + (a.y2 - a.y1) * t);
+        for (const off of [-12, -8, 8, 12]) {
+          const px = a.orientation === 'h' ? sx : sx + off;
+          const py = a.orientation === 'h' ? sy + off : sy;
+          if (px >= 0 && px < w && py >= 0 && py < h && neutralThinMask[py * w + px]) {
+            adjacentThinHits++;
+            break;
+          }
+        }
+      }
+      const isParallelToWall = combined.some((other, j) => {
+        if (i === j || other.orientation !== a.orientation) return false;
+        const otherLen = Math.hypot(other.x2 - other.x1, other.y2 - other.y1);
+        if (otherLen < len * 0.8) return false;
+        if (a.orientation === 'h') {
+          const overlap = Math.min(a.x2, other.x2) - Math.max(a.x1, other.x1);
+          return overlap >= len * 0.45 && Math.abs(a.y1 - other.y1) <= 64;
+        }
+        const overlap = Math.min(a.y2, other.y2) - Math.max(a.y1, other.y1);
+        return overlap >= len * 0.45 && Math.abs(a.x1 - other.x1) <= 64;
+      });
+      if (len < 130 || isParallelToWall || adjacentThinHits >= Math.max(3, Math.floor(samples * 0.25))) {
+        furnitureFragmentsFiltered++;
+        continue;
+      }
     }
     a.disconnected = !connected;
     allMerged.push(a);
@@ -808,9 +860,94 @@ export function reconstructWallNetwork(
     mergedAcrossOpenings.filter((s) => s.orientation === 'h'),
     mergedAcrossOpenings.filter((s) => s.orientation === 'v')
   );
-  const cleanMergedWalls = mergedAcrossOpenings.filter(
-    (s) => Math.hypot(s.x2 - s.x1, s.y2 - s.y1) >= 12
-  );
+  const cleanMergedWalls = mergedAcrossOpenings.filter((s) => {
+    const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+    if (len < 12) return false;
+    if (!s.isExterior && s.disconnected && len < 220 && s.thickness < 10) {
+      const parallelToAnother = mergedAcrossOpenings.some((other) => {
+        if (other.id === s.id || other.orientation !== s.orientation) return false;
+        const otherLen = Math.hypot(other.x2 - other.x1, other.y2 - other.y1);
+        if (otherLen < len * 0.8) return false;
+        if (s.orientation === 'h') {
+          const overlap = Math.min(s.x2, other.x2) - Math.max(s.x1, other.x1);
+          return overlap >= len * 0.45 && Math.abs(s.y1 - other.y1) <= 64;
+        }
+        const overlap = Math.min(s.y2, other.y2) - Math.max(s.y1, other.y1);
+        return overlap >= len * 0.45 && Math.abs(s.x1 - other.x1) <= 64;
+      });
+      if (len < 130 || parallelToAnother) {
+        furnitureFragmentsFiltered++;
+        return false;
+      }
+    }
+    return true;
+  });
+
+  // Detect in-wall window glazing bands (lighter luminance + parallel thin lines inside continuous walls)
+  for (const seg of cleanMergedWalls) {
+    const segLen = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
+    if (segLen < 48) continue;
+    const isH = seg.orientation === 'h';
+    const steps = Math.floor(segLen / 2);
+    let runStart = -1;
+
+    const flushWindowRun = (endStep: number) => {
+      if (runStart < 0) return;
+      const runPx = (endStep - runStart) * 2;
+      if (runPx >= 24 && runPx <= 115) {
+        const t0 = (runStart * 2) / segLen;
+        const t1 = (endStep * 2) / segLen;
+        const wx1 = seg.x1 + (seg.x2 - seg.x1) * t0;
+        const wy1 = seg.y1 + (seg.y2 - seg.y1) * t0;
+        const wx2 = seg.x1 + (seg.x2 - seg.x1) * t1;
+        const wy2 = seg.y1 + (seg.y2 - seg.y1) * t1;
+        const mcx = (wx1 + wx2) * 0.5;
+        const mcy = (wy1 + wy2) * 0.5;
+        const dup = bridgedOpenings.some(
+          (bo) => Math.hypot((bo.x1 + bo.x2) * 0.5 - mcx, (bo.y1 + bo.y2) * 0.5 - mcy) <= 22
+        );
+        if (!dup) {
+          bridgedOpenings.push({
+            x1: wx1,
+            y1: wy1,
+            x2: wx2,
+            y2: wy2,
+            widthPx: runPx,
+            type: 'window',
+            wallId: seg.id,
+          });
+        }
+      }
+      runStart = -1;
+    };
+
+    for (let s = 2; s < steps - 2; s++) {
+      const t = (s * 2) / segLen;
+      const cx = Math.round(seg.x1 + (seg.x2 - seg.x1) * t);
+      const cy = Math.round(seg.y1 + (seg.y2 - seg.y1) * t);
+      let lumSum = 0;
+      let lumCnt = 0;
+      let thinHits = 0;
+      for (let d = -4; d <= 4; d++) {
+        const px = isH ? cx : cx + d;
+        const py = isH ? cy + d : cy;
+        if (px >= 0 && px < w && py >= 0 && py < h) {
+          const idx = py * w + px;
+          lumSum += preprocessedGray[idx];
+          lumCnt++;
+          if (neutralThinMask[idx]) thinHits++;
+        }
+      }
+      const meanLum = lumCnt > 0 ? lumSum / lumCnt : 0;
+      const isGlazingSlice = meanLum >= 145 && thinHits >= 2;
+      if (isGlazingSlice) {
+        if (runStart < 0) runStart = s;
+      } else {
+        flushWindowRun(s);
+      }
+    }
+    flushWindowRun(steps - 2);
+  }
 
   // Build outer architectural envelope mask from light-grey railings, curved balcony edges, and borders
   const envelopeMask = dilateDirectional(envelopeBoundaryMask, w, h, 2, 2);
@@ -973,10 +1110,142 @@ export function reconstructWallNetwork(
     }
   }
 
+  // Extract residual non-H/V diagonal walls (triangles, chamfers, angled bays) from structuralMask
+  const residualMask = new Uint8Array(structuralMask);
+  for (const s of cleanMergedWalls) {
+    const pad = Math.max(6, Math.ceil(s.thickness * 0.7) + 4);
+    const rx0 = Math.max(0, Math.floor(Math.min(s.x1, s.x2)) - pad);
+    const rx1 = Math.min(w - 1, Math.ceil(Math.max(s.x1, s.x2)) + pad);
+    const ry0 = Math.max(0, Math.floor(Math.min(s.y1, s.y2)) - pad);
+    const ry1 = Math.min(h - 1, Math.ceil(Math.max(s.y1, s.y2)) + pad);
+    for (let y = ry0; y <= ry1; y++) {
+      for (let x = rx0; x <= rx1; x++) {
+        residualMask[y * w + x] = 0;
+      }
+    }
+  }
+
+  const diagonalWalls: { x1: number; y1: number; x2: number; y2: number; thickness: number }[] = [];
+  const resVisited = new Uint8Array(w * h);
+  const resQueue = new Int32Array(w * h);
+  for (let y = 2; y < h - 2; y++) {
+    for (let x = 2; x < w - 2; x++) {
+      const startIdx = y * w + x;
+      if (!residualMask[startIdx] || resVisited[startIdx]) continue;
+      let qHead = 0;
+      let qTail = 0;
+      resQueue[qTail++] = startIdx;
+      resVisited[startIdx] = 1;
+      const ptsX: number[] = [];
+      const ptsY: number[] = [];
+      let sumX = 0;
+      let sumY = 0;
+      while (qHead < qTail) {
+        const curr = resQueue[qHead++];
+        const cx = curr % w;
+        const cy = (curr - cx) / w;
+        ptsX.push(cx);
+        ptsY.push(cy);
+        sumX += cx;
+        sumY += cy;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+              const nb = ny * w + nx;
+              if (residualMask[nb] && !resVisited[nb]) {
+                resVisited[nb] = 1;
+                resQueue[qTail++] = nb;
+              }
+            }
+          }
+        }
+      }
+      if (ptsX.length < 40) continue;
+      const meanX = sumX / ptsX.length;
+      const meanY = sumY / ptsY.length;
+      let sxx = 0, syy = 0, sxy = 0;
+      for (let i = 0; i < ptsX.length; i++) {
+        const dx = ptsX[i] - meanX;
+        const dy = ptsY[i] - meanY;
+        sxx += dx * dx;
+        syy += dy * dy;
+        sxy += dx * dy;
+      }
+      const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+      const ux = Math.cos(angle);
+      const uy = Math.sin(angle);
+      const deg = (Math.abs(angle) * 180) / Math.PI;
+      const degMod = deg > 90 ? 180 - deg : deg;
+      // Only keep genuinely diagonal lines (12 deg .. 78 deg)
+      if (degMod < 12 || degMod > 78) continue;
+
+      let minT = Infinity, maxT = -Infinity, maxPerp = 0;
+      for (let i = 0; i < ptsX.length; i++) {
+        const dx = ptsX[i] - meanX;
+        const dy = ptsY[i] - meanY;
+        const proj = dx * ux + dy * uy;
+        const perp = Math.abs(-dx * uy + dy * ux);
+        if (proj < minT) minT = proj;
+        if (proj > maxT) maxT = proj;
+        if (perp > maxPerp) maxPerp = perp;
+      }
+      const diagLen = maxT - minT;
+      if (diagLen >= 20 && maxPerp <= 7) {
+        let x1 = meanX + ux * minT;
+        let y1 = meanY + uy * minT;
+        let x2 = meanX + ux * maxT;
+        let y2 = meanY + uy * maxT;
+        // Require >= 65% continuous structural pixel support along the diagonal (rejects text/furniture)
+        const dSteps = Math.max(10, Math.round(diagLen / 2));
+        let dHits = 0;
+        for (let s = 0; s <= dSteps; s++) {
+          const t = s / dSteps;
+          const sx = Math.min(w - 1, Math.max(0, Math.round(x1 + (x2 - x1) * t)));
+          const sy = Math.min(h - 1, Math.max(0, Math.round(y1 + (y2 - y1) * t)));
+          let found = false;
+          for (let oy = -2; oy <= 2 && !found; oy++) {
+            for (let ox = -2; ox <= 2 && !found; ox++) {
+              const px = sx + ox;
+              const py = sy + oy;
+              if (px >= 0 && px < w && py >= 0 && py < h && structuralMask[py * w + px]) found = true;
+            }
+          }
+          if (found) dHits++;
+        }
+        if (dHits / (dSteps + 1) < 0.65) continue;
+        // Snap endpoints within 12px to H/V walls so triangles close cleanly
+        const snapPt = (px: number, py: number): [number, number] => {
+          let bx = px, by = py, bestD = 12;
+          for (const s of cleanMergedWalls) {
+            const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
+            const lSq = dx * dx + dy * dy || 1;
+            const t = Math.max(0, Math.min(1, ((px - s.x1) * dx + (py - s.y1) * dy) / lSq));
+            const cx = s.x1 + dx * t, cy = s.y1 + dy * t;
+            const d = Math.hypot(px - cx, py - cy);
+            if (d < bestD) { bestD = d; bx = cx; by = cy; }
+          }
+          return [Math.round(bx), Math.round(by)];
+        };
+        [x1, y1] = snapPt(x1, y1);
+        [x2, y2] = snapPt(x2, y2);
+        const thick = Math.max(3, Math.min(10, Math.round(ptsX.length / Math.max(1, diagLen))));
+        diagonalWalls.push({ x1, y1, x2, y2, thickness: thick });
+      }
+    }
+  }
+
+  const thicknessList = cleanMergedWalls.map((s) => s.thickness).sort((a, b) => a - b);
+  const medianWallThicknessPx =
+    thicknessList.length > 0 ? thicknessList[Math.floor(thicknessList.length / 2)] : 6;
+
   return {
     width: w,
     height: h,
     preprocessedGray,
+    chroma,
     thresholdMask,
     cleanWallMask: structuralMask,
     envelopeMask,
@@ -984,9 +1253,11 @@ export function reconstructWallNetwork(
     thresholdDividers,
     rawSegments: rawSegments.map(({ x1, y1, x2, y2 }) => ({ x1, y1, x2, y2 })),
     mergedWalls: cleanMergedWalls,
+    diagonalWalls,
     bridgedOpenings,
     duplicatesRemoved,
     furnitureFragmentsFiltered,
+    medianWallThicknessPx,
   };
 }
 

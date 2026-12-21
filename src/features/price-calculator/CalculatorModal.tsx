@@ -1,8 +1,8 @@
 import React from 'react';
 import { Calculator, Info, X } from 'lucide-react';
 import { getTileById } from '../../data/tileCatalog';
+import { buildProjectTileEstimate } from '../../engine/materials/tileSurfaceCalculator';
 import { useAppStore } from '../../store/useAppStore';
-import { sqMetersToSqFeet } from '../../utils/geometry2d';
 
 interface CalculatorModalProps {
   open: boolean;
@@ -19,75 +19,21 @@ export const CalculatorModal: React.FC<CalculatorModalProps> = ({ open, onClose 
 
   if (!open) return null;
 
-  const rows = floorPlan.rooms.map((room) => {
-    const assignment = surfaceAssignments[`${room.id}::floor`];
-    const tile = getTileById(assignment?.tileId ?? 'carrara-bianco-600x600');
-
-    const areaSqFt = sqMetersToSqFeet(room.areaSqM);
-    const requiredSqFt = areaSqFt * (1 + wastagePercent / 100);
-    const tileAreaSqM = (tile.widthMm / 1000) * (tile.heightMm / 1000);
-    const tileAreaSqFt = sqMetersToSqFeet(tileAreaSqM);
-    const boxCoverageSqFt = tileAreaSqFt * tile.tilesPerBox;
-    const boxesNeeded = Math.max(1, Math.ceil(requiredSqFt / boxCoverageSqFt));
-    const orderQtySqFt = boxesNeeded * boxCoverageSqFt;
-    const orderQtySqM = orderQtySqFt / 10.7639104;
-    const pricePerSqM = Math.round(tile.pricePerSqFt * 10.7639104);
-    const materialCost = orderQtySqFt * tile.pricePerSqFt;
-    const installCost = orderQtySqFt * installationCostPerSqFt;
-
-    return {
-      room,
-      tile,
-      areaSqFt,
-      requiredSqFt,
-      boxesNeeded,
-      orderQtySqFt,
-      orderQtySqM,
-      pricePerSqM,
-      materialCost,
-      installCost,
-    };
+  const {
+    roomRows: rows,
+    wallRows,
+    totalAreaSqM,
+    totalOrderSqFt,
+    totalMaterialCost,
+    totalInstallCost,
+    grandTotal,
+  } = buildProjectTileEstimate({
+    floorPlan,
+    surfaceAssignments,
+    getTileById,
+    wastagePercent,
+    installationCostPerSqFt,
   });
-
-  // Also include any tiled wall surfaces
-  const wallRows = Object.entries(surfaceAssignments)
-    .filter(([sid]) => sid.startsWith('wall::'))
-    .map(([sid, assign]) => {
-      const wallId = sid.replace('wall::', '');
-      const wall = floorPlan.walls.find((w) => w.id === wallId);
-      if (!wall) return null;
-      const len = Math.hypot(wall.end[0] - wall.start[0], wall.end[1] - wall.start[1]);
-      const openingArea = floorPlan.openings
-        .filter((o) => o.wallId === wall.id)
-        .reduce((s, o) => s + o.width * o.height, 0);
-      const areaSqM = Math.max(0.5, len * wall.height - openingArea);
-      const areaSqFt = sqMetersToSqFeet(areaSqM);
-      const tile = getTileById(assign.tileId);
-      const requiredSqFt = areaSqFt * (1 + wastagePercent / 100);
-      const boxCoverageSqFt = sqMetersToSqFeet((tile.widthMm / 1000) * (tile.heightMm / 1000)) * tile.tilesPerBox;
-      const boxesNeeded = Math.max(1, Math.ceil(requiredSqFt / boxCoverageSqFt));
-      const orderQtySqFt = boxesNeeded * boxCoverageSqFt;
-      return {
-        id: sid,
-        label: `Wall (${wallId})`,
-        areaSqM,
-        areaSqFt,
-        tile,
-        boxesNeeded,
-        orderQtySqFt,
-        orderQtySqM: orderQtySqFt / 10.7639104,
-        pricePerSqM: Math.round(tile.pricePerSqFt * 10.7639104),
-        materialCost: orderQtySqFt * tile.pricePerSqFt,
-        installCost: orderQtySqFt * installationCostPerSqFt,
-      };
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null);
-
-  const totalAreaSqM = rows.reduce((s, r) => s + r.room.areaSqM, 0) + wallRows.reduce((s, w) => s + w.areaSqM, 0);
-  const totalOrderSqFt = rows.reduce((s, r) => s + r.orderQtySqFt, 0) + wallRows.reduce((s, w) => s + w.orderQtySqFt, 0);
-  const totalMaterialCost = rows.reduce((s, r) => s + r.materialCost, 0) + wallRows.reduce((s, w) => s + w.materialCost, 0);
-  const totalInstallCost = rows.reduce((s, r) => s + r.installCost, 0) + wallRows.reduce((s, w) => s + w.installCost, 0);
-  const grandTotal = totalMaterialCost + totalInstallCost;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">

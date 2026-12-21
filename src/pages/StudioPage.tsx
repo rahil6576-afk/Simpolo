@@ -1,13 +1,12 @@
 import React, { useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Calculator, Camera, Check, Columns2, Download, ExternalLink, Eye, EyeOff, GitCompare, Home, Layers, Pencil, RotateCcw, Save, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Calculator, Camera, Check, Columns2, Download, ExternalLink, Eye, EyeOff, Home, Layers, Pencil, RotateCcw, Save, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { StudioHeader } from '../components/StudioHeader';
 import { PipelineDebugModal } from '../features/debug/PipelineDebugModal';
 import { getTileById } from '../data/tileCatalog';
 import { exportHouseToGLB } from '../engine/geometry/glbExporter';
 import { CalculatorModal } from '../features/price-calculator/CalculatorModal';
 import { StudioViewport } from '../features/three-d-viewer/StudioViewport';
-import { CompareDesignsModal } from '../features/tile-editor/CompareDesignsModal';
 import { TileSidebar } from '../features/tile-editor/TileSidebar';
 import { STUDIO_TAB_SNAPSHOT_KEY, useAppStore } from '../store/useAppStore';
 import { computeInteriorLabelPoint, computePolygonBounds } from '../utils/geometry2d';
@@ -33,7 +32,6 @@ export const StudioPage: React.FC = () => {
 
   const houseGroupRef = useRef<THREE.Group | null>(null);
   const [calcOpen, setCalcOpen] = useState(false);
-  const [compareOpen, setCompareOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [pipelineDebugOpen, setPipelineDebugOpen] = useState(false);
@@ -125,14 +123,6 @@ export const StudioPage: React.FC = () => {
             >
               <Save className="w-3.5 h-3.5 text-[#2C9B70]" />
               <span className="hidden md:inline">{saveToast ? 'Saved!' : 'Save'}</span>
-            </button>
-
-            <button
-              onClick={() => setCompareOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E3E5E0] text-xs font-medium hover:bg-[#F4F3EE] cursor-pointer"
-            >
-              <GitCompare className="w-3.5 h-3.5 text-[#3978D5]" />
-              <span className="hidden md:inline">Compare</span>
             </button>
 
             <button
@@ -569,7 +559,6 @@ export const StudioPage: React.FC = () => {
       </footer>
 
       <CalculatorModal open={calcOpen} onClose={() => setCalcOpen(false)} />
-      <CompareDesignsModal open={compareOpen} onClose={() => setCompareOpen(false)} />
       {saveModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-[#E3E5E0] rounded-2xl w-full max-w-md p-5 space-y-4 shadow-xl">

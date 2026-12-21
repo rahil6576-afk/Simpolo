@@ -62,6 +62,29 @@ def _normalize_yolo_class(raw_name: str) -> Optional[str]:
         return "parking_bay"
     if raw_name == "column":
         return "column"
+    if raw_name == "railing":
+        return "railing"
+    if raw_name in (
+        "bed",
+        "bedside_cupboard",
+        "sofa",
+        "chair",
+        "table",
+        "wardrobe",
+        "tv_cabinet",
+        "half_height_cabinet",
+        "high_cabinet",
+        "refrigerator",
+        "washing_machine",
+        "bath",
+        "bath_tub",
+        "toilet",
+        "squat_toilet",
+        "sink",
+        "urinal",
+        "gas_stove",
+    ):
+        return "furniture"
     return None
 
 
@@ -104,7 +127,61 @@ def _letterbox(img: np.ndarray, new_shape: Tuple[int, int] = (640, 640)) -> Tupl
     return canvas, r, (dw, dh)
 
 
-def _infer_yolo_onnx(img_bgr: np.ndarray, conf_thresh: float = 0.22, iou_thresh: float = 0.45) -> List[Dict[str, Any]]:
+CLASS_CONF_THRESHOLDS: Dict[str, float] = {
+    "door": 0.16,
+    "sliding_door": 0.16,
+    "window": 0.16,
+    "sliding_window": 0.16,
+    "staircase": 0.22,
+    "lift": 0.22,
+    "column": 0.22,
+    "railing": 0.22,
+    "furniture": 0.24,
+}
+
+
+def _box_iou(a: List[float], b: List[float]) -> float:
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    area_a = max(1e-6, (ax1 - ax0) * (ay1 - ay0))
+    area_b = max(1e-6, (bx1 - bx0) * (by1 - by0))
+    return inter / (area_a + area_b - inter)
+
+
+def _global_nms_and_merge(
+    dets: List[Dict[str, Any]],
+    iou_thresh: float = 0.42,
+    center_merge_px: float = 18.0,
+) -> List[Dict[str, Any]]:
+    ordered = sorted(dets, key=lambda d: float(d.get("confidence", 0.0)), reverse=True)
+    kept: List[Dict[str, Any]] = []
+    for cand in ordered:
+        c_type = cand["type"]
+        c_box = cand["bbox"]
+        ccx, ccy = cand["center"]
+        dup_of: Optional[Dict[str, Any]] = None
+        for k in kept:
+            if k["type"] != c_type:
+                continue
+            kcx, kcy = k["center"]
+            if _box_iou(c_box, k["bbox"]) >= iou_thresh or math.hypot(ccx - kcx, ccy - kcy) <= center_merge_px:
+                dup_of = k
+                break
+        if dup_of is not None:
+            dup_of["mergedCount"] = int(dup_of.get("mergedCount", 1)) + 1
+            continue
+        item = dict(cand)
+        item["mergedCount"] = 1
+        kept.append(item)
+    return kept
+
+
+def _infer_yolo_onnx(img_bgr: np.ndarray, conf_thresh: float = 0.16, iou_thresh: float = 0.45) -> List[Dict[str, Any]]:
     session = _load_ort_session()
     if session is None:
         return []
@@ -160,17 +237,56 @@ def _infer_yolo_onnx(img_bgr: np.ndarray, conf_thresh: float = 0.22, iou_thresh:
         norm_label = _normalize_yolo_class(raw_label)
         if norm_label is None:
             continue
+        conf_val = float(scores[int(idx)])
+        if conf_val < CLASS_CONF_THRESHOLDS.get(norm_label, conf_thresh):
+            continue
         results.append(
             {
                 "type": norm_label,
                 "rawClass": raw_label,
                 "bbox": [round(x, 1), round(y, 1), round(x + bw, 1), round(y + bh, 1)],
                 "center": [round(x + bw / 2.0, 1), round(y + bh / 2.0, 1)],
-                "confidence": round(scores[int(idx)], 3),
+                "confidence": round(conf_val, 3),
                 "source": "yolo_onnx",
             }
         )
     return results
+
+
+def _infer_yolo_tiled(img_bgr: np.ndarray, tile_size: int = 640, overlap: float = 0.25) -> Tuple[List[Dict[str, Any]], int]:
+    h, w = img_bgr.shape[:2]
+    if max(h, w) <= 720:
+        return [], 0
+    tw = min(w, tile_size)
+    th = min(h, tile_size)
+    sx = max(128, int(round(tw * (1.0 - overlap))))
+    sy = max(128, int(round(th * (1.0 - overlap))))
+
+    xs = list(range(0, max(1, w - tw + 1), sx))
+    if not xs or xs[-1] + tw < w:
+        xs.append(max(0, w - tw))
+    ys = list(range(0, max(1, h - th + 1), sy))
+    if not ys or ys[-1] + th < h:
+        ys.append(max(0, h - th))
+
+    tiled_dets: List[Dict[str, Any]] = []
+    tile_count = 0
+    for ty in ys:
+        for tx in xs:
+            crop = img_bgr[ty : ty + th, tx : tx + tw]
+            tile_count += 1
+            for d in _infer_yolo_onnx(crop):
+                x0, y0, x1, y1 = d["bbox"]
+                # Skip detections clipped right at internal tile borders unless near image border
+                tiled_dets.append(
+                    {
+                        **d,
+                        "bbox": [round(x0 + tx, 1), round(y0 + ty, 1), round(x1 + tx, 1), round(y1 + ty, 1)],
+                        "center": [round((x0 + x1) * 0.5 + tx, 1), round((y0 + y1) * 0.5 + ty, 1)],
+                        "source": "yolo_onnx_tiled",
+                    }
+                )
+    return tiled_dets, tile_count
 
 
 def _detect_cad_symbols_opencv(img_bgr: np.ndarray) -> List[Dict[str, Any]]:
@@ -221,18 +337,30 @@ def _detect_cad_symbols_opencv(img_bgr: np.ndarray) -> List[Dict[str, Any]]:
 
 
 def infer_yolo_and_symbols(img_bgr: np.ndarray) -> Dict[str, Any]:
-    onnx_dets = _infer_yolo_onnx(img_bgr)
-    cv_dets = _detect_cad_symbols_opencv(img_bgr)
+    full_dets = _infer_yolo_onnx(img_bgr)
+    tiled_dets, tile_count = _infer_yolo_tiled(img_bgr)
+    raw_yolo = full_dets + tiled_dets
+    merged_yolo = _global_nms_and_merge(raw_yolo)
 
-    combined = list(onnx_dets)
+    cv_dets = _detect_cad_symbols_opencv(img_bgr)
+    combined = list(merged_yolo)
     for cd in cv_dets:
         cx, cy = cd["center"]
         dup = any(math.hypot(od["center"][0] - cx, od["center"][1] - cy) <= 22 for od in combined)
         if not dup:
             combined.append(cd)
 
+    per_class: Dict[str, int] = {}
+    for d in combined:
+        per_class[d["type"]] = per_class.get(d["type"], 0) + 1
+
     return {
-        "yoloUsed": len(onnx_dets) > 0,
+        "yoloUsed": len(merged_yolo) > 0,
         "weightsPresent": MODEL_PATH.exists(),
+        "inferenceMode": "full+tiled" if tile_count > 0 else "full",
+        "tileCount": tile_count,
+        "rawCount": len(raw_yolo),
+        "mergedCount": len(merged_yolo),
+        "perClassCounts": per_class,
         "detections": combined,
     }

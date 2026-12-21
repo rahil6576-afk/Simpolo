@@ -1,5 +1,5 @@
 import type { Point2D } from '../../types';
-import { computePolygonArea } from '../../utils/geometry2d';
+import { computePolygonArea } from '../../utils/geometry2d.ts';
 
 function segmentsIntersect(a1: Point2D, a2: Point2D, b1: Point2D, b2: Point2D): boolean {
   const ccw = (p1: Point2D, p2: Point2D, p3: Point2D) =>

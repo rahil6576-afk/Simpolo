@@ -1,9 +1,10 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   FileText,
   Image as ImageIcon,
+  Loader2,
   Ruler,
   Trash2,
   UploadCloud,
@@ -30,6 +31,24 @@ export const UploadPage: React.FC<UploadPageProps> = ({ onAnalysisComplete }) =>
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analyzeStepIdx, setAnalyzeStepIdx] = useState(0);
+  const analyzeSteps = [
+    'Detecting structural walls & openings...',
+    'Reading blueprint labels & dimensions (OCR)...',
+    'Reconstructing rooms, balconies & curved boundaries...',
+    'Validating geometry & building 3D topology...',
+  ];
+
+  useEffect(() => {
+    if (!isAnalyzing) {
+      setAnalyzeStepIdx(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setAnalyzeStepIdx((i) => (i + 1) % analyzeSteps.length);
+    }, 1400);
+    return () => window.clearInterval(timer);
+  }, [isAnalyzing]);
   const [pdfTextHints, setPdfTextHints] = useState<string[]>([]);
 
   // Interactive scale calibration line drawing
@@ -453,11 +472,37 @@ export const UploadPage: React.FC<UploadPageProps> = ({ onAnalysisComplete }) =>
             <button
               onClick={handleAnalyze}
               disabled={!uploadedFile || isAnalyzing}
-              className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#1F1E1C] text-[#FAF8F4] text-sm font-medium hover:bg-[#33312E] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              className="w-full relative overflow-hidden flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#1F1E1C] text-[#FAF8F4] text-sm font-medium hover:bg-[#33312E] disabled:opacity-75 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
-              <span>{isAnalyzing ? 'Analyzing Floor Plan...' : 'Analyze Floor Plan'}</span>
-              <ArrowRight className="w-4 h-4" />
+              {isAnalyzing && (
+                <span className="absolute inset-0 bg-gradient-to-r from-transparent via-white/15 to-transparent animate-pulse pointer-events-none" />
+              )}
+              {isAnalyzing ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Analyzing Floor Plan...</span>
+                </>
+              ) : (
+                <>
+                  <span>Analyze Floor Plan</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
             </button>
+
+            {isAnalyzing && (
+              <div className="space-y-1.5 pt-1">
+                <div className="h-1.5 w-full bg-[#E6E0D6] rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#1F1E1C] rounded-full transition-all duration-700 ease-out"
+                    style={{ width: `${Math.min(92, 25 + analyzeStepIdx * 22)}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-[#6E6A63] text-center animate-pulse">
+                  {analyzeSteps[analyzeStepIdx]}
+                </p>
+              </div>
+            )}
           </div>
         </div>
       </main>
