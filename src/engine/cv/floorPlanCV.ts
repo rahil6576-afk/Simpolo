@@ -11,6 +11,7 @@ import type {
   WallData,
 } from '../../types';
 import { isOutdoorSiteCategory } from '../../types';
+import { API_BASE_URL } from '../../utils/apiBase';
 import { imagePxToWorldMeters } from '../../utils/coordinateTransform';
 import { computeInteriorLabelPoint, computePolygonArea, computePolygonBounds, isPointInPolygon2D } from '../../utils/geometry2d';
 import { deskewCanvas, estimateSkewAngleDeg } from './deskew';
@@ -106,7 +107,7 @@ async function fetchCubiCasaPredictions(canvas: HTMLCanvasElement): Promise<Cubi
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
-    const res = await fetch('http://127.0.0.1:8000/cubicasa-infer', {
+    const res = await fetch(`${API_BASE_URL}/cubicasa-infer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ imageDataUrl: canvas.toDataURL('image/png') }),
@@ -149,7 +150,7 @@ async function fetchCurvesAndDiagonals(canvas: HTMLCanvasElement): Promise<Curve
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
-    const resp = await fetch('http://127.0.0.1:8000/curve-infer', {
+    const resp = await fetch(`${API_BASE_URL}/curve-infer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ imageDataUrl: canvas.toDataURL('image/png') }),
@@ -171,7 +172,7 @@ async function fetchRapidOcr(imageDataUrl: string, scaleFactor: number): Promise
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
-    const resp = await fetch('http://127.0.0.1:8000/ocr-infer', {
+    const resp = await fetch(`${API_BASE_URL}/ocr-infer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ imageDataUrl }),
@@ -214,7 +215,7 @@ async function fetchVectorPdf(
     const pdfBase64 = btoa(binary);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
-    const resp = await fetch('http://127.0.0.1:8000/vector-pdf', {
+    const resp = await fetch(`${API_BASE_URL}/vector-pdf`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pdfBase64, pageIndex, targetWidth: w, targetHeight: h }),
@@ -272,7 +273,7 @@ async function fetchYoloAndSymbols(
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
-    const resp = await fetch('http://127.0.0.1:8000/yolo-infer', {
+    const resp = await fetch(`${API_BASE_URL}/yolo-infer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ imageDataUrl: sendCanvas.toDataURL('image/png') }),

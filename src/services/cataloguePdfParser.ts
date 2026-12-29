@@ -1,4 +1,5 @@
 import { getDocument } from 'pdfjs-dist';
+import { API_BASE_URL } from '../utils/apiBase';
 import type { ExtractedCatalogueTile, TileCategory, TileFinish } from '../types';
 
 function detectFinish(text: string): TileFinish | undefined {
@@ -61,7 +62,7 @@ export async function parseTileCataloguePdf(
     const timer = window.setTimeout(() => controller.abort(), 120000);
     const form = new FormData();
     form.append('file', file, file.name);
-    const res = await fetch('http://127.0.0.1:8000/catalogue-pdf-upload', {
+    const res = await fetch(`${API_BASE_URL}/catalogue-pdf-upload`, {
       method: 'POST',
       body: form,
       signal: controller.signal,
