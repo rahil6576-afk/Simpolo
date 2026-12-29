@@ -6,6 +6,7 @@ import { PipelineDebugModal } from '../features/debug/PipelineDebugModal';
 import { getTileById } from '../data/tileCatalog';
 import { exportHouseToGLB } from '../engine/geometry/glbExporter';
 import { exportHouseToUSDZ } from '../engine/geometry/usdzExporter';
+import { LiveArFloorModal } from '../features/three-d-viewer/LiveArFloorModal';
 import { CalculatorModal } from '../features/price-calculator/CalculatorModal';
 import { StudioViewport } from '../features/three-d-viewer/StudioViewport';
 import { TileSidebar } from '../features/tile-editor/TileSidebar';
@@ -33,6 +34,7 @@ export const StudioPage: React.FC = () => {
 
   const houseGroupRef = useRef<THREE.Group | null>(null);
   const [calcOpen, setCalcOpen] = useState(false);
+  const [liveArOpen, setLiveArOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [pipelineDebugOpen, setPipelineDebugOpen] = useState(false);
@@ -185,6 +187,14 @@ export const StudioPage: React.FC = () => {
             >
               <Camera className="w-3.5 h-3.5 text-[#2C9B70]" />
               <span className="hidden sm:inline">Save Image</span>
+            </button>
+            <button
+              onClick={() => setLiveArOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md border border-black bg-black text-white text-xs font-medium hover:bg-[#262629] cursor-pointer whitespace-nowrap"
+              title="Open Live AR Floor Preview (WebXR / Camera)"
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span>Live AR</span>
             </button>
             <button
               onClick={handleExportUSDZ}
@@ -604,6 +614,12 @@ export const StudioPage: React.FC = () => {
       </footer>
 
       <CalculatorModal open={calcOpen} onClose={() => setCalcOpen(false)} />
+      {liveArOpen && (
+        <LiveArFloorModal
+          initialTileId={currentTile?.id}
+          onClose={() => setLiveArOpen(false)}
+        />
+      )}
       {saveModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-[#E3E5E0] rounded-2xl w-full max-w-md p-5 space-y-4 shadow-xl">
