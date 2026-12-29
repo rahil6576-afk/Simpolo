@@ -77,6 +77,8 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
   const mobileMoveRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const glRef = useRef<THREE.WebGLRenderer | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.Camera | null>(null);
   const [joyOffset, setJoyOffset] = useState({ x: 0, y: 0 });
   const [vrSupported, setVrSupported] = useState(false);
   const [vrActive, setVrActive] = useState(false);
@@ -120,8 +122,20 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
       });
       gl.xr.enabled = true;
       gl.xr.setReferenceSpaceType('local-floor');
-      session.addEventListener('end', () => setVrActive(false));
+
+      // Drive the Three.js WebXR stereo render loop explicitly so headsets never show a black screen
+      const xrScene = sceneRef.current;
+      const xrCamera = cameraRef.current;
+      session.addEventListener('end', () => {
+        gl.setAnimationLoop(null);
+        setVrActive(false);
+      });
       await gl.xr.setSession(session);
+      if (xrScene && xrCamera) {
+        gl.setAnimationLoop(() => {
+          gl.render(xrScene, xrCamera);
+        });
+      }
       setVrActive(true);
     } catch {
       setVrActive(false);
@@ -196,8 +210,10 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
         dpr={[1, 2]}
         camera={{ position: [15.5, 11.5, 16], fov: 42, near: 0.1, far: 600 }}
         gl={{ antialias: true, preserveDrawingBuffer: true }}
-        onCreated={({ gl }) => {
+        onCreated={({ gl, scene, camera }) => {
           glRef.current = gl;
+          sceneRef.current = scene;
+          cameraRef.current = camera;
         }}
       >
         <color attach="background" args={['#F4F3EE']} />
