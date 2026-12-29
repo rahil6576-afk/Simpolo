@@ -80,6 +80,7 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
   const [joyOffset, setJoyOffset] = useState({ x: 0, y: 0 });
   const [vrSupported, setVrSupported] = useState(false);
   const [vrActive, setVrActive] = useState(false);
+  const [vrNotice, setVrNotice] = useState('');
 
   React.useEffect(() => {
     const nav = navigator as Navigator & {
@@ -104,7 +105,15 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
         requestSession: (mode: string, options?: Record<string, unknown>) => Promise<XRSession>;
       };
     };
-    if (!nav.xr) return;
+    if (!nav.xr || !vrSupported) {
+      // Graceful fallback on desktop/mobile without a headset: enter 1:1 first-person walkthrough
+      setCameraMode('walkthrough');
+      setVrNotice(
+        'No VR headset detected — switched to 1:1 Walkthrough. Open this HTTPS link in any WebXR headset browser for full VR.'
+      );
+      window.setTimeout(() => setVrNotice(''), 5000);
+      return;
+    }
     try {
       const session = await nav.xr.requestSession('immersive-vr', {
         optionalFeatures: ['local-floor', 'bounded-floor'],
@@ -157,22 +166,24 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
 
   return (
     <div ref={viewportRef} className="relative w-full h-full bg-[#F4F3EE] overflow-hidden select-none">
-      {/* Meta Quest 3 WebXR VR Entry Button */}
-      <div className="absolute bottom-4 right-4 z-20">
+      {/* WebXR VR Entry Button (Always Clickable) */}
+      <div className="absolute bottom-4 right-4 z-20 flex flex-col items-end gap-2">
+        {vrNotice && (
+          <div className="max-w-xs bg-black/90 text-white text-[11px] leading-snug px-3 py-2 border border-white/15">
+            {vrNotice}
+          </div>
+        )}
         <button
           onClick={() => void handleToggleVR()}
-          disabled={!vrSupported && !vrActive}
-          className={`flex items-center gap-2 px-3.5 py-2 text-[11px] uppercase tracking-[0.12em] font-semibold border transition-colors ${
+          className={`flex items-center gap-2 px-3.5 py-2 text-[11px] uppercase tracking-[0.12em] font-semibold border transition-colors cursor-pointer ${
             vrActive
-              ? 'bg-[#C8102E] text-white border-[#C8102E] cursor-pointer'
-              : vrSupported
-              ? 'bg-black text-white border-black hover:bg-[#262629] cursor-pointer'
-              : 'bg-white/90 text-[#76767A] border-[#E5E5E2] cursor-not-allowed'
+              ? 'bg-[#C8102E] text-white border-[#C8102E]'
+              : 'bg-black text-white border-black hover:bg-[#262629]'
           }`}
           title={
             vrSupported
               ? 'Enter 1:1 WebXR VR Walkthrough (Quest, Vision Pro, Pico, Vive, Index)'
-              : 'Open this HTTPS link in any WebXR VR headset browser to enable VR'
+              : 'Click for 1:1 Walkthrough (or open in any WebXR VR headset browser for full VR)'
           }
         >
           <Box className="w-3.5 h-3.5" />
