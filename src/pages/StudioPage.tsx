@@ -121,7 +121,7 @@ export const StudioPage: React.FC = () => {
       : floorPlan.walls.slice(0, 8);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#F6F6F3] text-[#141414] overflow-hidden">
+    <div className="min-h-screen lg:h-screen w-full flex flex-col bg-[#F6F6F3] text-[#141414] lg:overflow-hidden">
       <StudioHeader
         stage="studio"
         saveStatus={saveToast ? 'Saved' : 'Synced'}
@@ -189,27 +189,51 @@ export const StudioPage: React.FC = () => {
             <button
               onClick={handleExportUSDZ}
               disabled={exporting}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#E5E5E2] bg-white text-[#141414] text-xs font-medium hover:border-black cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md border border-[#E5E5E2] bg-white text-[#141414] text-xs font-medium hover:border-black cursor-pointer whitespace-nowrap"
               title="Export Apple USDZ for iOS AR Quick Look"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">AR (.USDZ)</span>
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>AR</span>
+              <span className="hidden sm:inline">(.USDZ)</span>
             </button>
             <button
               onClick={handleExportGLB}
               disabled={exporting}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#202B30] text-white text-xs font-medium hover:bg-[#2C3A40] cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md bg-[#202B30] text-white text-xs font-medium hover:bg-[#2C3A40] cursor-pointer whitespace-nowrap"
               title="Export GLB for Android AR Scene Viewer & 3D viewers"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{exporting ? 'Exporting...' : 'Export GLB'}</span>
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>{exporting ? 'Exporting...' : 'GLB'}</span>
             </button>
           </div>
         }
       />
 
       {/* Main 3-Column Studio Body */}
-      <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
+      <div className="flex-1 flex flex-col lg:flex-row lg:overflow-hidden">
+        {/* Mobile Room Selector Strip */}
+        <div className="flex lg:hidden items-center gap-2 overflow-x-auto bg-white border-b border-[#E5E5E2] px-3 py-2 shrink-0">
+          {floorPlan.rooms.map((room) => {
+            const active = selectedRoom?.id === room.id;
+            return (
+              <button
+                key={room.id}
+                onClick={() => {
+                  selectRoom(room.id);
+                  selectSurface(`${room.id}::floor`);
+                }}
+                className={`px-3 py-1.5 text-[11px] font-medium whitespace-nowrap border cursor-pointer ${
+                  active
+                    ? 'bg-black text-white border-black'
+                    : 'bg-[#F6F6F3] text-[#141414] border-[#E5E5E2]'
+                }`}
+              >
+                {getDisplayRoomName(room, floorPlan.rooms)}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Left Sidebar: Room & Surface Navigator */}
         <aside className="hidden lg:flex w-62 shrink-0 border-r border-[#E3E5E0] bg-white flex-col overflow-hidden">
           <div className="p-3.5 border-b border-[#E3E5E0]">

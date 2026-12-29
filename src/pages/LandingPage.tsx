@@ -279,7 +279,7 @@ export const LandingPage: React.FC = () => {
         <div className={`h-px w-full ${isLightHeader ? 'bg-[#E5E5E2]' : 'bg-white/15'}`} />
 
         {/* Level 2: Main Application Navigation */}
-        <nav className="max-w-[1440px] mx-auto px-6 lg:px-10 h-11 flex items-center justify-center gap-6 sm:gap-9 text-[11px] uppercase tracking-[0.16em] font-medium overflow-x-auto">
+        <nav className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 h-11 flex items-center justify-start sm:justify-center gap-5 sm:gap-9 text-[10px] sm:text-[11px] uppercase tracking-[0.14em] sm:tracking-[0.16em] font-medium overflow-x-auto">
           <button
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
             className="whitespace-nowrap hover:opacity-70 transition-opacity cursor-pointer border-b border-transparent hover:border-[#C8102E] pb-0.5"
