@@ -76,7 +76,48 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
 
   const mobileMoveRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const glRef = useRef<THREE.WebGLRenderer | null>(null);
   const [joyOffset, setJoyOffset] = useState({ x: 0, y: 0 });
+  const [vrSupported, setVrSupported] = useState(false);
+  const [vrActive, setVrActive] = useState(false);
+
+  React.useEffect(() => {
+    const nav = navigator as Navigator & {
+      xr?: { isSessionSupported: (mode: string) => Promise<boolean> };
+    };
+    nav.xr
+      ?.isSessionSupported('immersive-vr')
+      .then((ok) => setVrSupported(ok))
+      .catch(() => setVrSupported(false));
+  }, []);
+
+  const handleToggleVR = async () => {
+    const gl = glRef.current;
+    if (!gl) return;
+    if (vrActive) {
+      const current = gl.xr.getSession();
+      await current?.end();
+      return;
+    }
+    const nav = navigator as Navigator & {
+      xr?: {
+        requestSession: (mode: string, options?: Record<string, unknown>) => Promise<XRSession>;
+      };
+    };
+    if (!nav.xr) return;
+    try {
+      const session = await nav.xr.requestSession('immersive-vr', {
+        optionalFeatures: ['local-floor', 'bounded-floor'],
+      });
+      gl.xr.enabled = true;
+      gl.xr.setReferenceSpaceType('local-floor');
+      session.addEventListener('end', () => setVrActive(false));
+      await gl.xr.setSession(session);
+      setVrActive(true);
+    } catch {
+      setVrActive(false);
+    }
+  };
 
   const handleCaptureImage = (format: 'png' | 'jpeg' = 'png') => {
     const canvasEl = viewportRef.current?.querySelector('canvas');
@@ -116,11 +157,37 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
 
   return (
     <div ref={viewportRef} className="relative w-full h-full bg-[#F4F3EE] overflow-hidden select-none">
+      {/* Meta Quest 3 WebXR VR Entry Button */}
+      <div className="absolute bottom-4 right-4 z-20">
+        <button
+          onClick={() => void handleToggleVR()}
+          disabled={!vrSupported && !vrActive}
+          className={`flex items-center gap-2 px-3.5 py-2 text-[11px] uppercase tracking-[0.12em] font-semibold border transition-colors ${
+            vrActive
+              ? 'bg-[#C8102E] text-white border-[#C8102E] cursor-pointer'
+              : vrSupported
+              ? 'bg-black text-white border-black hover:bg-[#262629] cursor-pointer'
+              : 'bg-white/90 text-[#76767A] border-[#E5E5E2] cursor-not-allowed'
+          }`}
+          title={
+            vrSupported
+              ? 'Enter 1:1 WebXR VR Walkthrough (Quest, Vision Pro, Pico, Vive, Index)'
+              : 'Open this HTTPS link in any WebXR VR headset browser to enable VR'
+          }
+        >
+          <Box className="w-3.5 h-3.5" />
+          <span>{vrActive ? 'Exit VR' : vrSupported ? 'Enter VR' : 'VR Mode'}</span>
+        </button>
+      </div>
+
       <Canvas
         shadows
         dpr={[1, 2]}
         camera={{ position: [15.5, 11.5, 16], fov: 42, near: 0.1, far: 600 }}
         gl={{ antialias: true, preserveDrawingBuffer: true }}
+        onCreated={({ gl }) => {
+          glRef.current = gl;
+        }}
       >
         <color attach="background" args={['#F4F3EE']} />
         <fog attach="fog" args={['#F4F3EE', 140, 480]} />

@@ -58,6 +58,14 @@ export const LiveArFloorModal: React.FC<LiveArFloorModalProps> = ({
   const [xrActive, setXrActive] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [patchSizeM, setPatchSizeM] = useState(3.6);
+  const [tileOpacity, setTileOpacity] = useState(0.82);
+  const [shadowBlend, setShadowBlend] = useState(true);
+  const [floorPitchOffset, setFloorPitchOffset] = useState(0); // radians from drag
+  const [floorYOffset, setFloorYOffset] = useState(0); // meters from drag
+  const [gyroEnabled, setGyroEnabled] = useState(false);
+  const gyroBetaRef = useRef<number | null>(null);
+  const dragRef = useRef<{ active: boolean; lastY: number }>({ active: false, lastY: 0 });
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const [statusMsg, setStatusMsg] = useState('Checking WebXR AR support...');
 
   const floorMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
@@ -152,9 +160,10 @@ export const LiveArFloorModal: React.FC<LiveArFloorModalProps> = ({
       roughness: selectedTile?.finish === 'Glossy' ? 0.18 : 0.68,
       metalness: 0.05,
       transparent: true,
-      opacity: cameraActive ? 0.88 : 1.0,
+      opacity: cameraActive ? tileOpacity : 1.0,
     });
     floorMatRef.current = mat;
+    cameraRef.current = camera;
 
     const geo = new THREE.PlaneGeometry(1, 1);
     geo.rotateX(-Math.PI / 2);
@@ -179,6 +188,14 @@ export const LiveArFloorModal: React.FC<LiveArFloorModalProps> = ({
     let raf = 0;
     const render = () => {
       raf = requestAnimationFrame(render);
+      // Adjust camera pitch from phone gyro (when enabled) + manual drag offset
+      const gyroOffset =
+        gyroEnabled && gyroBetaRef.current !== null
+          ? THREE.MathUtils.clamp((gyroBetaRef.current - 60) * (Math.PI / 180) * 0.65, -0.55, 0.55)
+          : 0;
+      const baseHeight = 1.55 + floorYOffset;
+      camera.position.set(0, Math.max(0.55, Math.min(3.2, baseHeight)), 2.35);
+      camera.lookAt(0, Math.tan(floorPitchOffset + gyroOffset) * 1.4, -0.4);
       renderer.render(scene, camera);
     };
     render();
@@ -199,7 +216,45 @@ export const LiveArFloorModal: React.FC<LiveArFloorModalProps> = ({
       geo.dispose();
       renderer.dispose();
     };
-  }, [xrActive, cameraActive]);
+  }, [xrActive, cameraActive, gyroEnabled, floorPitchOffset, floorYOffset]);
+
+  // Keep live opacity updated without recreating the scene
+  useEffect(() => {
+    if (floorMatRef.current) {
+      floorMatRef.current.opacity = cameraActive ? tileOpacity : 1.0;
+      floorMatRef.current.needsUpdate = true;
+    }
+  }, [tileOpacity, cameraActive]);
+
+  // Enable Gyro (with iOS 13+ permission support)
+  const enableGyro = async () => {
+    const devOri = DeviceOrientationEvent as unknown as {
+      requestPermission?: () => Promise<'granted' | 'denied'>;
+    };
+    if (typeof devOri?.requestPermission === 'function') {
+      try {
+        const res = await devOri.requestPermission();
+        if (res !== 'granted') {
+          setStatusMsg('Motion permission denied — drag vertically to align floor.');
+          return;
+        }
+      } catch {
+        setStatusMsg('Motion sensor unavailable — drag vertically to align floor.');
+        return;
+      }
+    }
+    setGyroEnabled((v) => !v);
+    setStatusMsg('Tilt tracking toggled. Drag screen vertically to fine-tune floor angle.');
+  };
+
+  useEffect(() => {
+    if (!gyroEnabled) return;
+    const onOrientation = (e: DeviceOrientationEvent) => {
+      if (typeof e.beta === 'number') gyroBetaRef.current = e.beta;
+    };
+    window.addEventListener('deviceorientation', onOrientation);
+    return () => window.removeEventListener('deviceorientation', onOrientation);
+  }, [gyroEnabled]);
 
   // Toggle Rear Camera Overlay (fallback AR preview)
   const toggleCamera = async () => {
@@ -388,7 +443,29 @@ export const LiveArFloorModal: React.FC<LiveArFloorModalProps> = ({
             cameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         />
-        <div ref={containerRef} className="absolute inset-0 w-full h-full" />
+        <div
+          ref={containerRef}
+          className={`absolute inset-0 w-full h-full touch-none ${
+            cameraActive && shadowBlend ? 'mix-blend-multiply' : ''
+          }`}
+          onPointerDown={(e) => {
+            if (xrActive) return;
+            dragRef.current = { active: true, lastY: e.clientY };
+          }}
+          onPointerMove={(e) => {
+            if (!dragRef.current.active || xrActive) return;
+            const dy = e.clientY - dragRef.current.lastY;
+            dragRef.current.lastY = e.clientY;
+            setFloorPitchOffset((p) => THREE.MathUtils.clamp(p - dy * 0.004, -0.65, 0.65));
+            setFloorYOffset((y) => THREE.MathUtils.clamp(y + dy * 0.003, -0.8, 1.2));
+          }}
+          onPointerUp={() => {
+            dragRef.current.active = false;
+          }}
+          onPointerLeave={() => {
+            dragRef.current.active = false;
+          }}
+        />
 
         {/* Action Overlay Buttons */}
         <div className="absolute top-3 left-3 flex flex-wrap gap-2 z-10">
@@ -416,7 +493,52 @@ export const LiveArFloorModal: React.FC<LiveArFloorModalProps> = ({
             <RotateCcw className="w-3 h-3" />
             Area: {patchSizeM.toFixed(1)}×{patchSizeM.toFixed(1)} m
           </button>
+          {!xrActive && (
+            <>
+              <button
+                onClick={() => void enableGyro()}
+                className={`inline-flex items-center gap-1.5 border px-3 py-2 text-[11px] uppercase tracking-[0.08em] cursor-pointer ${
+                  gyroEnabled
+                    ? 'bg-white text-black border-white font-semibold'
+                    : 'bg-black/75 text-white border-white/40'
+                }`}
+              >
+                {gyroEnabled ? 'Tilt: On' : 'Tilt: Off'}
+              </button>
+              <button
+                onClick={() => setShadowBlend((v) => !v)}
+                className={`inline-flex items-center gap-1.5 border px-3 py-2 text-[11px] uppercase tracking-[0.08em] cursor-pointer ${
+                  shadowBlend
+                    ? 'bg-white text-black border-white font-semibold'
+                    : 'bg-black/75 text-white border-white/40'
+                }`}
+              >
+                {shadowBlend ? 'Shadow Blend: On' : 'Shadow Blend: Off'}
+              </button>
+            </>
+          )}
         </div>
+
+        {/* Opacity & Align Hint */}
+        {!xrActive && cameraActive && (
+          <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-3 bg-black/75 border border-white/25 px-3 py-2 z-10 text-[10px]">
+            <span className="text-white/75 whitespace-nowrap">
+              Drag screen to align floor angle
+            </span>
+            <label className="flex items-center gap-2 text-white shrink-0">
+              <span>Opacity</span>
+              <input
+                type="range"
+                min={0.35}
+                max={1}
+                step={0.05}
+                value={tileOpacity}
+                onChange={(e) => setTileOpacity(parseFloat(e.target.value))}
+                className="w-20 accent-white"
+              />
+            </label>
+          </div>
+        )}
       </div>
 
       {/* Bottom Tile Swapper Strip */}
