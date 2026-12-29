@@ -219,7 +219,10 @@ export function preprocessFloorPlan(
 
     const bw = maxX - minX + 1;
     const bh = maxY - minY + 1;
-    if (tail < 16 || (Math.max(bw, bh) < 30 && tail < 180)) {
+    const fillRatio = tail / Math.max(1, bw * bh);
+    // Never delete compact solid wall piers/stubs between windows or doors (high fill ratio + >=3px thick)
+    const isSolidWallStub = tail >= 28 && Math.min(bw, bh) >= 3 && fillRatio >= 0.52;
+    if (!isSolidWallStub && (tail < 16 || (Math.max(bw, bh) < 30 && tail < 180))) {
       for (let k = 0; k < tail; k++) {
         cleanWallMask[queue[k]] = 0;
       }
@@ -234,7 +237,12 @@ export function preprocessFloorPlan(
  * bed/wardrobe borders, and shadows while preserving 5-16px solid structural walls.
  * Falls back to 3x3 opening + double-line wall band detection for thin B&W CAD plans.
  */
-function buildStructuralWallMask(cleanMask: Uint8Array, w: number, h: number): Uint8Array {
+function buildStructuralWallMask(
+  cleanMask: Uint8Array,
+  w: number,
+  h: number,
+  preprocessedGray?: Uint8Array
+): Uint8Array {
   const n = w * h;
   const eroded5 = new Uint8Array(n);
 
@@ -265,6 +273,33 @@ function buildStructuralWallMask(cleanMask: Uint8Array, w: number, h: number): U
           }
         }
         solidCount++;
+      }
+    }
+  }
+
+  // Preserve 3x3 solid jet-black/charcoal architectural walls (e.g. 3-4px black walls on ~600px plans)
+  // while rejecting 1px dimension lines, dashed roof/loft lines, door swing arcs, and thin furniture strokes.
+  if (preprocessedGray) {
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        let allDark = true;
+        for (let dy = -1; dy <= 1 && allDark; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const idx = (y + dy) * w + (x + dx);
+            if (!cleanMask[idx] || preprocessedGray[idx] > 78) {
+              allDark = false;
+              break;
+            }
+          }
+        }
+        if (allDark) {
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              structural[(y + dy) * w + (x + dx)] = 1;
+            }
+          }
+          solidCount++;
+        }
       }
     }
   }
@@ -499,7 +534,7 @@ export function reconstructWallNetwork(
 ): WallReconstructionResult {
   const { preprocessedGray, chroma, thresholdMask, cleanWallMask, envelopeBoundaryMask, neutralThinMask } = preprocessFloorPlan(rgba, w, h);
 
-  const structuralMask = buildStructuralWallMask(cleanWallMask, w, h);
+  const structuralMask = buildStructuralWallMask(cleanWallMask, w, h, preprocessedGray);
 
   // Suppress interior bed/sofa/table pixels from structuralMask (inset 5px so adjacent walls remain intact)
   if (options?.furnitureBoxes && options.furnitureBoxes.length > 0) {
@@ -666,7 +701,19 @@ export function reconstructWallNetwork(
       }
     }
     const len = Math.hypot(a.x2 - a.x1, a.y2 - a.y1);
-    if (!connected && !a.isExterior && len < 220 && a.thickness < 10) {
+    // Measure median luminance along the segment: never discard solid jet-black/charcoal walls
+    // even if they are short window piers or unconnected stubs.
+    let solidDarkHits = 0;
+    const lumSamples = Math.max(4, Math.round(len / 4));
+    for (let s = 0; s <= lumSamples; s++) {
+      const t = s / lumSamples;
+      const sx = Math.max(0, Math.min(w - 1, Math.round(a.x1 + (a.x2 - a.x1) * t)));
+      const sy = Math.max(0, Math.min(h - 1, Math.round(a.y1 + (a.y2 - a.y1) * t)));
+      if (preprocessedGray[sy * w + sx] < 78) solidDarkHits++;
+    }
+    const isSolidDarkWall = solidDarkHits / (lumSamples + 1) >= 0.6 && a.thickness >= 2.8;
+
+    if (!connected && !a.isExterior && !isSolidDarkWall && len < 220 && a.thickness < 10) {
       // Check if an unanchored interior bar sits next to thin furniture/cushion lines in neutralThinMask
       let adjacentThinHits = 0;
       const samples = Math.max(6, Math.round(len / 4));

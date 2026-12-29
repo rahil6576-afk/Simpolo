@@ -81,7 +81,7 @@ const RoomFloorMesh: React.FC<RoomFloorMeshProps> = ({
     onSelect(`${room.id}::floor`);
   };
 
-  const yOffset = index * 0.0025;
+  const yOffset = 0.008 + index * 0.004;
 
   // Subtle highlight outline when selected
   const borderPoints = useMemo(() => {

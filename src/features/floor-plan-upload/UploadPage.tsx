@@ -189,17 +189,26 @@ export const UploadPage: React.FC<UploadPageProps> = ({ onAnalysisComplete }) =>
   };
 
   return (
-    <div className="min-h-screen bg-[#F4F3EE] text-[#202A2A] flex flex-col">
-      <header className="h-12 border-b border-[#E3E5E0] bg-white px-6 flex items-center justify-between">
+    <div className="min-h-screen bg-white text-[#141414] flex flex-col">
+      <header className="h-14 border-b border-[#E5E5E2] bg-white px-6 flex items-center justify-between">
         <button
           onClick={() => setPage('landing')}
-          className="flex items-center gap-2 text-xs font-medium text-[#78827D] hover:text-[#202A2A] cursor-pointer"
+          className="flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] font-medium text-[#76767A] hover:text-black cursor-pointer"
         >
-          <ArrowLeft className="w-4 h-4" />
+          <ArrowLeft className="w-3.5 h-3.5" />
           <span>Back to Home</span>
         </button>
-        <span className="text-xs font-semibold tracking-tight">Upload & Calibrate Floor Plan</span>
-        <div className="w-20" />
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/images/simpolo-logo.webp"
+            alt="Simpolo"
+            className="h-6 w-auto object-contain invert"
+          />
+          <span className="text-[10px] uppercase tracking-[0.12em] text-[#76767A] hidden sm:inline border-l border-[#E5E5E2] pl-2.5">
+            Upload & Calibrate
+          </span>
+        </div>
+        <div className="w-24" />
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-8 grid lg:grid-cols-12 gap-8">

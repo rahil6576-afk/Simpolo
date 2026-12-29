@@ -101,6 +101,12 @@ function sampleQuadraticBezier(p0: Point2D, ctrl: Point2D, p2: Point2D, segments
   return pts;
 }
 
+function getCurveGroupId(wall: WallData): string | null {
+  if (wall.curveGroupId) return wall.curveGroupId;
+  const legacy = wall.id.match(/^(wall_curve_\d+)_\d+$/);
+  return legacy ? legacy[1] : null;
+}
+
 export const FloorPlanEditorPage: React.FC<{
   analysisStatus?: 'success' | 'partial' | 'manual_needed';
   analysisSummary?: string;
@@ -115,8 +121,10 @@ export const FloorPlanEditorPage: React.FC<{
   const addRoom = useAppStore((s) => s.addRoom);
   const deleteRoom = useAppStore((s) => s.deleteRoom);
   const addWall = useAppStore((s) => s.addWall);
-  const updateWall = useAppStore((s) => s.updateWall);
+  const addWalls = useAppStore((s) => s.addWalls);
+  const updateWalls = useAppStore((s) => s.updateWalls);
   const deleteWall = useAppStore((s) => s.deleteWall);
+  const deleteWalls = useAppStore((s) => s.deleteWalls);
   const addOpening = useAppStore((s) => s.addOpening);
   const updateOpening = useAppStore((s) => s.updateOpening);
   const deleteOpening = useAppStore((s) => s.deleteOpening);
@@ -142,7 +150,10 @@ export const FloorPlanEditorPage: React.FC<{
   const [editingRoomNameDraft, setEditingRoomNameDraft] = useState<string>('');
   const [mergeTargetId, setMergeTargetId] = useState<string>('');
   const [autoWallsForRoom, setAutoWallsForRoom] = useState<boolean>(true);
-  const [wallTypeToAdd, setWallTypeToAdd] = useState<'exterior' | 'interior' | 'glass'>('interior');
+  const [wallTypeToAdd, setWallTypeToAdd] = useState<'exterior' | 'interior' | 'half' | 'glass'>('interior');
+  const [polygonError, setPolygonError] = useState<string>('');
+  const [chainCurveMode, setChainCurveMode] = useState<boolean>(true);
+  const [activeCurveGroupId, setActiveCurveGroupId] = useState<string | null>(null);
 
   // Layer Visibility
   const [showGrid, setShowGrid] = useState(true);
@@ -223,14 +234,16 @@ export const FloorPlanEditorPage: React.FC<{
       if (k === 'escape') {
         setWallDrawStart(null);
         setWallDrawEnd(null);
+        setActiveCurveGroupId(null);
         setPolyCurveCtrl(null);
         setPolyPoints([]);
+        setPolygonError('');
         setMeasurePts(null);
       } else if (k === 'v') setTool('select');
       else if (k === 'h') setTool('pan');
-      else if (k === 'r') { setTool('draw_room'); setPolyPoints([]); setPolyCurveCtrl(null); }
-      else if (k === 'w') { setTool('add_wall'); setWallDrawStart(null); setWallDrawEnd(null); }
-      else if (k === 'g') { setTool('add_wall'); setWallTypeToAdd('glass'); setWallDrawStart(null); setWallDrawEnd(null); }
+      else if (k === 'r') { setTool('draw_room'); setPolyPoints([]); setPolyCurveCtrl(null); setPolygonError(''); }
+      else if (k === 'w') { setTool('add_wall'); setWallDrawStart(null); setWallDrawEnd(null); setActiveCurveGroupId(null); }
+      else if (k === 'g') { setTool('add_wall'); setWallTypeToAdd('glass'); setWallDrawStart(null); setWallDrawEnd(null); setActiveCurveGroupId(null); }
       else if (k === 'c') {
         if (tool === 'draw_room') {
           setRoomEdgeMode((m) => (m === 'straight' ? 'curved' : 'straight'));
@@ -240,6 +253,7 @@ export const FloorPlanEditorPage: React.FC<{
           setWallDrawMode((m) => (m === 'straight' ? 'curved' : 'straight'));
           setWallDrawStart(null);
           setWallDrawEnd(null);
+          setActiveCurveGroupId(null);
         }
       }
       else if (k === 'm') { setTool('measure'); setMeasurePts(null); }
@@ -320,17 +334,41 @@ export const FloorPlanEditorPage: React.FC<{
   };
 
   const finalizePolygonRoom = (pts: Point2D[]) => {
-    if (pts.length < 3 || hasSelfIntersection(pts)) return;
-    const area = Number(computePolygonArea(pts).toFixed(2));
-    if (area < 0.4) return;
-    const bounds = computePolygonBounds(pts);
+    const cleaned: Point2D[] = [];
+    for (const p of pts) {
+      const prev = cleaned[cleaned.length - 1];
+      if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) >= 0.02) {
+        cleaned.push(p);
+      }
+    }
+    if (
+      cleaned.length > 2 &&
+      Math.hypot(cleaned[0][0] - cleaned[cleaned.length - 1][0], cleaned[0][1] - cleaned[cleaned.length - 1][1]) < 0.02
+    ) {
+      cleaned.pop();
+    }
+    if (cleaned.length < 3) {
+      setPolygonError('Need at least 3 distinct corners to close polygon.');
+      return;
+    }
+    if (hasSelfIntersection(cleaned)) {
+      setPolygonError('Cannot close: polygon edges cross each other. Undo the last point and retry.');
+      return;
+    }
+    const area = Number(computePolygonArea(cleaned).toFixed(2));
+    if (area < 0.15) {
+      setPolygonError('Polygon area is too small (< 0.15 m²).');
+      return;
+    }
+    setPolygonError('');
+    const bounds = computePolygonBounds(cleaned);
     const newId = `room_manual_${Date.now()}`;
     const newRoom: RoomData = {
       id: newId,
       name: `Room ${floorPlan.rooms.length + 1}`,
       category: 'other',
       spaceType: 'enclosed',
-      polygon: pts,
+      polygon: cleaned,
       width: Number(bounds.width.toFixed(2)),
       length: Number(bounds.length.toFixed(2)),
       areaSqM: area,
@@ -344,12 +382,14 @@ export const FloorPlanEditorPage: React.FC<{
     setSelectedRoomId(newId);
 
     if (autoWallsForRoom) {
-      for (let i = 0; i < pts.length; i++) {
-        const s = pts[i];
-        const e = pts[(i + 1) % pts.length];
-        if (Math.hypot(e[0] - s[0], e[1] - s[1]) >= 0.3) {
-          addWall({
-            id: `wall_manual_${Date.now()}_${i}`,
+      const newWalls: WallData[] = [];
+      const ts = Date.now();
+      for (let i = 0; i < cleaned.length; i++) {
+        const s = cleaned[i];
+        const e = cleaned[(i + 1) % cleaned.length];
+        if (Math.hypot(e[0] - s[0], e[1] - s[1]) >= 0.1) {
+          newWalls.push({
+            id: `wall_manual_${ts}_${i}`,
             start: s,
             end: e,
             thickness: 0.14,
@@ -359,8 +399,10 @@ export const FloorPlanEditorPage: React.FC<{
           });
         }
       }
+      if (newWalls.length > 0) addWalls(newWalls);
     }
     setPolyPoints([]);
+    setPolyCurveCtrl(null);
   };
 
   const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
@@ -413,21 +455,28 @@ export const FloorPlanEditorPage: React.FC<{
         setPolyPoints([...polyPoints, pt]);
       }
     } else if (tool === 'add_wall') {
+      const targetHeight =
+        wallTypeToAdd === 'glass' ? 1.05 : wallTypeToAdd === 'half' ? 1.1 : floorPlan.ceilingHeight;
+      const targetThickness =
+        wallTypeToAdd === 'glass' ? 0.06 : wallTypeToAdd === 'exterior' ? 0.22 : 0.14;
+      const targetType: 'exterior' | 'interior' = wallTypeToAdd === 'exterior' || wallTypeToAdd === 'glass' ? 'exterior' : 'interior';
+      const targetRailing = wallTypeToAdd === 'glass';
+
       if (wallDrawMode === 'straight') {
         if (!wallDrawStart) {
           setWallDrawStart(pt);
           setWallDrawEnd(null);
         } else {
           const len = Math.hypot(pt[0] - wallDrawStart[0], pt[1] - wallDrawStart[1]);
-          if (len >= 0.3) {
+          if (len >= 0.25) {
             const newWall: WallData = {
               id: `wall_manual_${Date.now()}`,
               start: wallDrawStart,
               end: pt,
-              thickness: wallTypeToAdd === 'glass' ? 0.06 : wallTypeToAdd === 'exterior' ? 0.22 : 0.14,
-              height: wallTypeToAdd === 'glass' ? 1.05 : floorPlan.ceilingHeight,
-              type: wallTypeToAdd === 'exterior' ? 'exterior' : wallTypeToAdd === 'glass' ? 'exterior' : 'interior',
-              isRailing: wallTypeToAdd === 'glass',
+              thickness: targetThickness,
+              height: targetHeight,
+              type: targetType,
+              isRailing: targetRailing,
               source: 'manual',
             };
             addWall(newWall);
@@ -440,36 +489,48 @@ export const FloorPlanEditorPage: React.FC<{
         if (!wallDrawStart) {
           setWallDrawStart(pt);
           setWallDrawEnd(null);
+          setActiveCurveGroupId(`curve_${Date.now()}`);
         } else if (!wallDrawEnd) {
-          if (Math.hypot(pt[0] - wallDrawStart[0], pt[1] - wallDrawStart[1]) >= 0.3) {
+          if (Math.hypot(pt[0] - wallDrawStart[0], pt[1] - wallDrawStart[1]) >= 0.25) {
             setWallDrawEnd(pt);
           }
         } else {
           const chordLen = Math.hypot(wallDrawEnd[0] - wallDrawStart[0], wallDrawEnd[1] - wallDrawStart[1]);
-          const segCount = Math.max(4, Math.min(12, Math.round(chordLen / 0.08)));
+          const segCount = Math.max(4, Math.min(14, Math.round(chordLen / 0.08)));
           const arcPts = sampleQuadraticBezier(wallDrawStart, pt, wallDrawEnd, segCount);
           const ts = Date.now();
-          let firstId = '';
+          const groupId = activeCurveGroupId ?? `curve_${ts}`;
+          const segWalls: WallData[] = [];
           for (let i = 0; i < arcPts.length - 1; i++) {
             const sPt = arcPts[i];
             const ePt = arcPts[i + 1];
             if (Math.hypot(ePt[0] - sPt[0], ePt[1] - sPt[1]) < 0.02) continue;
-            const segWall: WallData = {
+            segWalls.push({
               id: `wall_curve_${ts}_${i}`,
               start: sPt,
               end: ePt,
-              thickness: wallTypeToAdd === 'glass' ? 0.06 : wallTypeToAdd === 'exterior' ? 0.22 : 0.14,
-              height: wallTypeToAdd === 'glass' ? 1.05 : floorPlan.ceilingHeight,
-              type: wallTypeToAdd === 'exterior' ? 'exterior' : wallTypeToAdd === 'glass' ? 'exterior' : 'interior',
-              isRailing: wallTypeToAdd === 'glass',
+              thickness: targetThickness,
+              height: targetHeight,
+              type: targetType,
+              isRailing: targetRailing,
+              curveGroupId: groupId,
               source: 'manual',
-            };
-            if (!firstId) firstId = segWall.id;
-            addWall(segWall);
+            });
           }
-          if (firstId) setSelectedWallId(firstId);
-          setWallDrawStart(null);
-          setWallDrawEnd(null);
+          if (segWalls.length > 0) {
+            addWalls(segWalls);
+            setSelectedWallId(segWalls[0].id);
+          }
+          if (chainCurveMode) {
+            // Continue chaining multiple curved arcs seamlessly from the end of this curve
+            setWallDrawStart(wallDrawEnd);
+            setWallDrawEnd(null);
+            setActiveCurveGroupId(groupId);
+          } else {
+            setWallDrawStart(null);
+            setWallDrawEnd(null);
+            setActiveCurveGroupId(null);
+          }
         }
       }
     } else if (tool === 'add_stair') {
@@ -501,6 +562,7 @@ export const FloorPlanEditorPage: React.FC<{
       setSelectedRoomId('');
       setSelectedWallId('');
       setSelectedOpeningId('');
+      setTool('select');
     } else if (tool === 'select') {
       setSelectedRoomId('');
       setSelectedWallId('');
@@ -544,8 +606,17 @@ export const FloorPlanEditorPage: React.FC<{
   const handleWallClick = (e: React.MouseEvent, wall: WallData) => {
     e.stopPropagation();
     if (tool === 'erase') {
-      deleteWall(wall.id);
-      if (selectedWallId === wall.id) setSelectedWallId('');
+      const grpId = getCurveGroupId(wall);
+      if (grpId) {
+        const groupIds = floorPlan.walls
+          .filter((w) => getCurveGroupId(w) === grpId)
+          .map((w) => w.id);
+        deleteWalls(groupIds);
+        if (groupIds.includes(selectedWallId)) setSelectedWallId('');
+      } else {
+        deleteWall(wall.id);
+        if (selectedWallId === wall.id) setSelectedWallId('');
+      }
       return;
     }
     if (tool === 'add_door' || tool === 'add_window' || tool === 'add_sliding_door') {
@@ -582,6 +653,16 @@ export const FloorPlanEditorPage: React.FC<{
 
   const selectedRoom = floorPlan.rooms.find((r) => r.id === selectedRoomId);
   const selectedWall = floorPlan.walls.find((w) => w.id === selectedWallId);
+  const selectedCurveGroupId = selectedWall ? getCurveGroupId(selectedWall) : null;
+  const selectedCurveGroupWalls = selectedCurveGroupId
+    ? floorPlan.walls.filter((w) => getCurveGroupId(w) === selectedCurveGroupId)
+    : selectedWall
+    ? [selectedWall]
+    : [];
+  const selectedCurveTotalLen = selectedCurveGroupWalls.reduce(
+    (sum, w) => sum + Math.hypot(w.end[0] - w.start[0], w.end[1] - w.start[1]),
+    0
+  );
   const selectedOpening = floorPlan.openings.find((o) => o.id === selectedOpeningId);
   const selectedStair = (floorPlan.staircases ?? []).find((st) => st.id === selectedStairId);
 
@@ -934,18 +1015,20 @@ export const FloorPlanEditorPage: React.FC<{
               <span className="truncate">
                 {tool === 'add_wall'
                   ? wallDrawMode === 'curved'
-                    ? 'Curved Wall: Click Start, Click End, then Click Curve Bend (Esc to cancel)'
+                    ? 'Curved Wall: Click Start, End, then Curve Bend (chains next curve — Esc or Finish Curve to stop)'
                     : 'Wall: Click Start and End (Hold Shift for no snap)'
                   : tool === 'draw_room'
-                    ? roomEdgeMode === 'curved'
-                      ? 'Curved Space Edge: Click Curve Control Point, then Next Corner'
-                      : 'Draw Space: Click corners, click first point to close'
+                    ? polygonError
+                      ? polygonError
+                      : roomEdgeMode === 'curved'
+                        ? 'Curved Space Edge: Click Curve Control Point, then Next Corner'
+                        : 'Draw Space: Click corners, click first point to close'
                     : analysisSummary}
               </span>
               {tool === 'add_wall' && (
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className="text-[#202A2A]">Wall Type:</span>
-                  {(['interior', 'exterior', 'glass'] as const).map((t) => (
+                  {(['interior', 'exterior', 'half', 'glass'] as const).map((t) => (
                     <button
                       key={t}
                       onClick={() => setWallTypeToAdd(t)}
@@ -953,11 +1036,13 @@ export const FloorPlanEditorPage: React.FC<{
                         wallTypeToAdd === t
                           ? t === 'glass'
                             ? 'bg-[#0EA5E9] text-white border-[#0EA5E9]'
+                            : t === 'half'
+                            ? 'bg-[#D69B45] text-white border-[#D69B45]'
                             : 'bg-[#202B30] text-white border-[#202B30]'
                           : 'bg-white text-[#78827D] border-[#E3E5E0]'
                       }`}
                     >
-                      {t === 'glass' ? 'Glass Slab' : t}
+                      {t === 'glass' ? 'Glass Slab' : t === 'half' ? 'Half Wall' : t}
                     </button>
                   ))}
                   <span className="text-[#D4D6D0]">|</span>
@@ -968,6 +1053,7 @@ export const FloorPlanEditorPage: React.FC<{
                         setWallDrawMode(m);
                         setWallDrawStart(null);
                         setWallDrawEnd(null);
+                        setActiveCurveGroupId(null);
                       }}
                       className={`px-2 py-0.5 rounded text-[10px] capitalize border cursor-pointer ${
                         wallDrawMode === m
@@ -978,6 +1064,32 @@ export const FloorPlanEditorPage: React.FC<{
                       {m}
                     </button>
                   ))}
+                  {wallDrawMode === 'curved' && (
+                    <>
+                      <label className="flex items-center gap-1 cursor-pointer text-[#202A2A] ml-1">
+                        <input
+                          type="checkbox"
+                          checked={chainCurveMode}
+                          onChange={(e) => setChainCurveMode(e.target.checked)}
+                          className="accent-[#7C3AED]"
+                        />
+                        <span>Multi-curve</span>
+                      </label>
+                      {wallDrawStart && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWallDrawStart(null);
+                            setWallDrawEnd(null);
+                            setActiveCurveGroupId(null);
+                          }}
+                          className="px-2 py-0.5 rounded text-[10px] bg-[#202B30] text-white cursor-pointer"
+                        >
+                          Finish Curve
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
               {tool === 'draw_room' && (
@@ -988,6 +1100,7 @@ export const FloorPlanEditorPage: React.FC<{
                       onClick={() => {
                         setRoomEdgeMode(m);
                         setPolyCurveCtrl(null);
+                        setPolygonError('');
                       }}
                       className={`px-2 py-0.5 rounded text-[10px] capitalize border cursor-pointer ${
                         roomEdgeMode === m
@@ -1007,11 +1120,18 @@ export const FloorPlanEditorPage: React.FC<{
                     />
                     <span>Auto-walls</span>
                   </label>
-                  {polyPoints.length >= 3 && (
+                  {polyPoints.length >= 2 && (
                     <button
-                      onClick={() => {
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        let ptsToClose = polyPoints;
+                        if (polyCurveCtrl && polyPoints.length >= 2) {
+                          const arc = sampleQuadraticBezier(polyPoints[polyPoints.length - 1], polyCurveCtrl, polyPoints[0], 8);
+                          ptsToClose = [...polyPoints, ...arc.slice(1, -1)];
+                        }
                         setPolyCurveCtrl(null);
-                        finalizePolygonRoom(polyPoints);
+                        finalizePolygonRoom(ptsToClose);
                       }}
                       className="px-2.5 py-0.5 rounded bg-[#7C3AED] text-white text-[10px] font-medium cursor-pointer"
                     >
@@ -1251,9 +1371,15 @@ export const FloorPlanEditorPage: React.FC<{
                 {/* Reconstructed Walls (Restrained Muted Emerald) */}
                 {showWallsLayer &&
                   floorPlan.walls.map((wall) => {
-                    const isSel = wall.id === selectedWallId;
+                    const wallGrp = getCurveGroupId(wall);
+                    const isSel =
+                      wall.id === selectedWallId ||
+                      Boolean(selectedCurveGroupId && wallGrp === selectedCurveGroupId);
+                    const isHalf = !wall.isRailing && wall.height < floorPlan.ceilingHeight * 0.7;
                     const wallColor = wall.isRailing
                       ? '#0EA5E9'
+                      : isHalf
+                      ? '#D69B45'
                       : wall.disconnected
                       ? PALETTE.errorRed
                       : wall.source !== 'auto'
@@ -1269,6 +1395,7 @@ export const FloorPlanEditorPage: React.FC<{
                         y2={wall.end[1] * PX_PER_METER}
                         stroke={isSel ? '#202B30' : wallColor}
                         strokeWidth={Math.max(3, Math.min(7, wall.thickness * PX_PER_METER * 0.75))}
+                        strokeDasharray={isHalf ? '6 3' : undefined}
                         strokeLinecap="square"
                         className="cursor-pointer opacity-80 hover:opacity-100"
                         onClick={(e) => handleWallClick(e, wall)}
@@ -1354,16 +1481,29 @@ export const FloorPlanEditorPage: React.FC<{
                 const cxPx = xPx + wPx / 2;
                 const cyPx = yPx + hPx / 2;
                 const isStSelected = selectedStairId === st.id;
+                const bbPad = 4;
+                const corners: [number, number][] = [
+                  [xPx - bbPad, yPx - bbPad],
+                  [xPx + wPx + bbPad, yPx - bbPad],
+                  [xPx + wPx + bbPad, yPx + hPx + bbPad],
+                  [xPx - bbPad, yPx + hPx + bbPad],
+                ];
                 return (
                   <g
                     key={st.id}
                     transform={`rotate(${st.directionDeg || 0}, ${cxPx}, ${cyPx})`}
+                    onPointerDown={(e) => {
+                      if (tool === 'select' || tool === 'add_stair' || tool === 'erase') {
+                        e.stopPropagation();
+                      }
+                    }}
                     onClick={(e) => {
                       e.stopPropagation();
                       if (tool === 'erase') {
                         deleteStaircase(st.id);
                         if (selectedStairId === st.id) setSelectedStairId('');
-                      } else if (tool === 'select') {
+                      } else {
+                        setTool('select');
                         setSelectedStairId(st.id);
                         setSelectedRoomId('');
                         setSelectedWallId('');
@@ -1395,6 +1535,40 @@ export const FloorPlanEditorPage: React.FC<{
                         />
                       );
                     })}
+                    {/* Bounding box around staircase */}
+                    <rect
+                      x={xPx - bbPad}
+                      y={yPx - bbPad}
+                      width={wPx + bbPad * 2}
+                      height={hPx + bbPad * 2}
+                      fill="none"
+                      stroke={isStSelected ? '#2563EB' : '#B45309'}
+                      strokeWidth={isStSelected ? 1.8 : 1.2}
+                      strokeDasharray={isStSelected ? '6 3' : '4 3'}
+                      pointerEvents="none"
+                    />
+                    {corners.map(([hx, hy], ci) => (
+                      <rect
+                        key={ci}
+                        x={hx - (isStSelected ? 4 : 2.5)}
+                        y={hy - (isStSelected ? 4 : 2.5)}
+                        width={isStSelected ? 8 : 5}
+                        height={isStSelected ? 8 : 5}
+                        rx={1}
+                        fill="#FFFFFF"
+                        stroke={isStSelected ? '#2563EB' : '#B45309'}
+                        strokeWidth={1.5}
+                        pointerEvents="none"
+                      />
+                    ))}
+                    <text
+                      x={cxPx}
+                      y={yPx - bbPad - 6}
+                      textAnchor="middle"
+                      className="text-[9px] font-mono-tech fill-[#2563EB] pointer-events-none"
+                    >
+                      {formatLength(bSt.width, displayUnit)} × {formatLength(bSt.length, displayUnit)}
+                    </text>
                     <text
                       x={xPx + wPx / 2}
                       y={yPx + hPx / 2}
@@ -1994,27 +2168,29 @@ export const FloorPlanEditorPage: React.FC<{
               <div className="p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-[#78827D]">
-                    Selected Wall
+                    {selectedCurveGroupWalls.length > 1
+                      ? `Curved Wall (${selectedCurveGroupWalls.length} segs)`
+                      : selectedWall.isSuspectedHalfWall
+                      ? 'Wall (Suspected Half)'
+                      : 'Selected Wall'}
                   </span>
                   <span className="text-xs font-mono-tech text-[#202A2A]">
-                    {formatLength(
-                      Math.hypot(selectedWall.end[0] - selectedWall.start[0], selectedWall.end[1] - selectedWall.start[1]),
-                      displayUnit
-                    )}
+                    {formatLength(selectedCurveTotalLen, displayUnit)}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {(['exterior', 'interior'] as const).map((t) => (
                     <button
                       key={t}
-                      onClick={() =>
-                        updateWall(selectedWall.id, (w) => ({
+                      onClick={() => {
+                        const targetIds = selectedCurveGroupWalls.map((w) => w.id);
+                        updateWalls(targetIds, (w) => ({
                           ...w,
                           type: t,
                           thickness: t === 'exterior' ? 0.22 : 0.14,
                           source: 'edited',
-                        }))
-                      }
+                        }));
+                      }}
                       className={`py-1.5 text-xs rounded-md border capitalize cursor-pointer ${
                         selectedWall.type === t
                           ? 'bg-[#202B30] text-white border-[#202B30]'
@@ -2025,16 +2201,96 @@ export const FloorPlanEditorPage: React.FC<{
                     </button>
                   ))}
                 </div>
-                <button
-                  onClick={() => {
-                    deleteWall(selectedWall.id);
-                    setSelectedWallId('');
-                  }}
-                  className="w-full flex items-center justify-center gap-1.5 py-1.5 text-xs text-[#D95C58] bg-[#D95C58]/8 hover:bg-[#D95C58]/15 rounded-md border border-[#D95C58]/25 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Wall</span>
-                </button>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-[#78827D]">
+                    <span>Wall Height</span>
+                    <span className="font-mono-tech text-[#202A2A]">{selectedWall.height.toFixed(2)} m</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateWalls(
+                          selectedCurveGroupWalls.map((w) => w.id),
+                          (w) => ({ ...w, height: floorPlan.ceilingHeight, source: 'edited' })
+                        )
+                      }
+                      className={`py-1 text-xs rounded-md border cursor-pointer ${
+                        selectedWall.height >= floorPlan.ceilingHeight * 0.7
+                          ? 'bg-[#202B30] text-white border-[#202B30]'
+                          : 'bg-[#F4F3EE] text-[#78827D] border-[#E3E5E0]'
+                      }`}
+                    >
+                      Full ({floorPlan.ceilingHeight.toFixed(1)}m)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateWalls(
+                          selectedCurveGroupWalls.map((w) => w.id),
+                          (w) => ({ ...w, height: 1.1, isRailing: false, source: 'edited' })
+                        )
+                      }
+                      className={`py-1 text-xs rounded-md border cursor-pointer ${
+                        !selectedWall.isRailing && selectedWall.height < floorPlan.ceilingHeight * 0.7
+                          ? 'bg-[#D69B45] text-white border-[#D69B45]'
+                          : 'bg-[#F4F3EE] text-[#78827D] border-[#E3E5E0]'
+                      }`}
+                    >
+                      Half (1.1m)
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.3}
+                    max={Math.max(4, floorPlan.ceilingHeight)}
+                    step={0.1}
+                    value={selectedWall.height}
+                    onChange={(e) => {
+                      const nextH = parseFloat(e.target.value);
+                      if (!Number.isFinite(nextH)) return;
+                      updateWalls(
+                        selectedCurveGroupWalls.map((w) => w.id),
+                        (w) => ({ ...w, height: nextH, source: 'edited' })
+                      );
+                    }}
+                    className="w-full accent-[#202B30]"
+                  />
+                </div>
+                {selectedCurveGroupWalls.length > 1 ? (
+                  <div className="space-y-1.5">
+                    <button
+                      onClick={() => {
+                        deleteWalls(selectedCurveGroupWalls.map((w) => w.id));
+                        setSelectedWallId('');
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 py-1.5 text-xs text-[#D95C58] bg-[#D95C58]/10 hover:bg-[#D95C58]/20 rounded-md border border-[#D95C58]/30 font-medium cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Whole Curve ({selectedCurveGroupWalls.length})</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        deleteWall(selectedWall.id);
+                        setSelectedWallId('');
+                      }}
+                      className="w-full py-1 text-[11px] text-[#78827D] hover:text-[#D95C58] rounded-md border border-[#E3E5E0] cursor-pointer"
+                    >
+                      Delete Single Segment Only
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => {
+                      deleteWall(selectedWall.id);
+                      setSelectedWallId('');
+                    }}
+                    className="w-full flex items-center justify-center gap-1.5 py-1.5 text-xs text-[#D95C58] bg-[#D95C58]/8 hover:bg-[#D95C58]/15 rounded-md border border-[#D95C58]/25 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Wall</span>
+                  </button>
+                )}
               </div>
             )}
 

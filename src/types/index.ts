@@ -134,8 +134,10 @@ export interface WallData {
   source: ElementSource;
   disconnected?: boolean;
   isRailing?: boolean;
+  isSuspectedHalfWall?: boolean;
   curved?: boolean;
   curveControl?: Point2D;
+  curveGroupId?: string;
 }
 
 export type OpeningKind =
@@ -314,8 +316,21 @@ export interface TileTextureConfig {
   pbrMapsGenerated?: boolean;
 }
 
+export type TileImportStatus = 'discovered' | 'imported' | 'updated' | 'skipped_duplicate' | 'failed';
+export type TileVerificationStatus = 'unverified' | 'verified' | 'needs_review';
+export type TileApplication = 'floor' | 'wall' | 'floor_and_wall' | 'outdoor';
+
+export interface TileImageAsset {
+  url: string;
+  kind: 'surface' | 'lifestyle' | 'product' | 'collection_banner' | 'technical_diagram';
+  resolution?: { width: number; height: number };
+  aspectRatio?: number;
+  isSeamless?: boolean;
+}
+
 export interface TileProduct {
   id: string;
+  slug?: string;
   name: string;
   sku?: string;
   brandSeries: string;
@@ -327,10 +342,15 @@ export interface TileProduct {
   thicknessMm?: number;
   finish: TileFinish;
   materialType: string;
+  lookAndFeel?: string;
   surfaceTexture?: string;
   colorFamily?: string;
+  application?: TileApplication;
+  suitableSpaces?: string[];
   pricePerSqFt: number;
   tilesPerBox: number;
+  coveragePerBoxSqM?: number;
+  weightKg?: number;
   patternKind: TilePatternKind;
   palette: {
     base: string;
@@ -342,9 +362,44 @@ export interface TileProduct {
   defaultGroutWidthMm: number;
   description: string;
   originalImageUrl?: string;
+  images?: TileImageAsset[];
   textureConfig?: TileTextureConfig;
+  sourceUrl?: string;
+  lastSyncedAt?: string;
+  importStatus?: TileImportStatus;
+  verificationStatus?: TileVerificationStatus;
+  usableFor3D?: boolean;
   isCustom?: boolean;
   createdAt?: string;
+}
+
+export interface CatalogueImportHistoryEntry {
+  id: string;
+  sourceType: 'json_feed' | 'csv_feed' | 'pdf_catalogue';
+  sourceName: string;
+  timestamp: string;
+  discoveredCount: number;
+  importedCount: number;
+  updatedCount: number;
+  duplicateCount: number;
+  rejectedNonTileCount: number;
+  failedCount: number;
+  status: 'completed' | 'partial' | 'failed';
+  notes?: string;
+}
+
+export interface CatalogueDataQualityReport {
+  generatedAt: string;
+  totalCollections: number;
+  totalUniqueProducts: number;
+  totalVerifiedProducts: number;
+  totalImages: number;
+  usable3DTextures: number;
+  missingImages: number;
+  missingDimensions: number;
+  missingFinish: number;
+  duplicatesDetected: number;
+  failedImports: number;
 }
 
 export interface TileCollection {

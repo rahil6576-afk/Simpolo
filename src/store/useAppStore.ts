@@ -128,8 +128,11 @@ interface AppState {
   addRoom: (room: RoomData) => void;
   deleteRoom: (roomId: string) => void;
   addWall: (wall: WallData) => void;
+  addWalls: (walls: WallData[]) => void;
   updateWall: (wallId: string, updater: (wall: WallData) => WallData) => void;
+  updateWalls: (wallIds: string[], updater: (wall: WallData) => WallData) => void;
   deleteWall: (wallId: string) => void;
+  deleteWalls: (wallIds: string[]) => void;
   addOpening: (opening: OpeningData) => void;
   updateOpening: (openingId: string, updater: (op: OpeningData) => OpeningData) => void;
   deleteOpening: (openingId: string) => void;
@@ -488,11 +491,42 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
     }),
 
+  addWalls: (walls) =>
+    set((state) => {
+      if (walls.length === 0) return state;
+      const nextPlan = {
+        ...state.floorPlan,
+        walls: [...state.floorPlan.walls, ...walls],
+      };
+      persistActivePlan(nextPlan);
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
+    }),
+
   updateWall: (wallId, updater) =>
     set((state) => {
       const nextPlan = {
         ...state.floorPlan,
         walls: state.floorPlan.walls.map((w) => (w.id === wallId ? updater(w) : w)),
+      };
+      persistActivePlan(nextPlan);
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
+    }),
+
+  updateWalls: (wallIds, updater) =>
+    set((state) => {
+      if (wallIds.length === 0) return state;
+      const idSet = new Set(wallIds);
+      const nextPlan = {
+        ...state.floorPlan,
+        walls: state.floorPlan.walls.map((w) => (idSet.has(w.id) ? updater(w) : w)),
       };
       persistActivePlan(nextPlan);
       return {
@@ -508,6 +542,23 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...state.floorPlan,
         walls: state.floorPlan.walls.filter((w) => w.id !== wallId),
         openings: state.floorPlan.openings.filter((o) => o.wallId !== wallId),
+      };
+      persistActivePlan(nextPlan);
+      return {
+        floorPlan: nextPlan,
+        floorPlanHistoryPast: [...state.floorPlanHistoryPast.slice(-39), state.floorPlan],
+        floorPlanHistoryFuture: [],
+      };
+    }),
+
+  deleteWalls: (wallIds) =>
+    set((state) => {
+      if (wallIds.length === 0) return state;
+      const idSet = new Set(wallIds);
+      const nextPlan = {
+        ...state.floorPlan,
+        walls: state.floorPlan.walls.filter((w) => !idSet.has(w.id)),
+        openings: state.floorPlan.openings.filter((o) => !idSet.has(o.wallId)),
       };
       persistActivePlan(nextPlan);
       return {

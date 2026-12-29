@@ -5,6 +5,7 @@ import { StudioHeader } from '../components/StudioHeader';
 import { PipelineDebugModal } from '../features/debug/PipelineDebugModal';
 import { getTileById } from '../data/tileCatalog';
 import { exportHouseToGLB } from '../engine/geometry/glbExporter';
+import { exportHouseToUSDZ } from '../engine/geometry/usdzExporter';
 import { CalculatorModal } from '../features/price-calculator/CalculatorModal';
 import { StudioViewport } from '../features/three-d-viewer/StudioViewport';
 import { TileSidebar } from '../features/tile-editor/TileSidebar';
@@ -72,6 +73,16 @@ export const StudioPage: React.FC = () => {
     }
   };
 
+  const handleExportUSDZ = async () => {
+    if (!houseGroupRef.current) return;
+    setExporting(true);
+    try {
+      await exportHouseToUSDZ(houseGroupRef.current, `${floorPlan.id}-ar.usdz`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const handleOpenStudioNewTab = () => {
     try {
       localStorage.setItem(
@@ -110,7 +121,7 @@ export const StudioPage: React.FC = () => {
       : floorPlan.walls.slice(0, 8);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#F4F3EE] text-[#202A2A] overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#F6F6F3] text-[#141414] overflow-hidden">
       <StudioHeader
         stage="studio"
         saveStatus={saveToast ? 'Saved' : 'Synced'}
@@ -119,15 +130,15 @@ export const StudioPage: React.FC = () => {
           <div className="flex items-center gap-1.5">
             <button
               onClick={handleOpenSaveModal}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E3E5E0] text-xs font-medium hover:bg-[#F4F3EE] cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] border border-[#E5E5E2] bg-white text-[11px] uppercase tracking-[0.04em] font-medium hover:border-black cursor-pointer"
             >
-              <Save className="w-3.5 h-3.5 text-[#2C9B70]" />
+              <Save className="w-3.5 h-3.5 text-[#1F7A54]" />
               <span className="hidden md:inline">{saveToast ? 'Saved!' : 'Save'}</span>
             </button>
 
             <button
               onClick={handleOpenStudioNewTab}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#3978D5]/40 bg-[#3978D5]/8 text-[#3978D5] text-xs font-medium hover:bg-[#3978D5]/15 cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] border border-[#D4D4D0] bg-white text-black text-[11px] uppercase tracking-[0.04em] font-medium hover:border-black cursor-pointer whitespace-nowrap"
               title="Open this complete 3D Studio setup in a new browser tab"
             >
               <ExternalLink className="w-3.5 h-3.5 shrink-0" />
@@ -136,10 +147,10 @@ export const StudioPage: React.FC = () => {
 
             <button
               onClick={() => setSplitCompare2D(!splitCompare2D)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium cursor-pointer ${
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] border text-[11px] uppercase tracking-[0.04em] font-medium cursor-pointer ${
                 splitCompare2D
-                  ? 'bg-[#3978D5] text-white border-[#3978D5]'
-                  : 'border-[#E3E5E0] hover:bg-[#F4F3EE]'
+                  ? 'bg-black text-white border-black'
+                  : 'border-[#E5E5E2] bg-white hover:border-black'
               }`}
               title="Synchronized 2D Blueprint & 3D House Comparison"
             >
@@ -149,10 +160,10 @@ export const StudioPage: React.FC = () => {
 
             <button
               onClick={() => setPipelineDebugOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E3E5E0] text-xs font-medium hover:bg-[#F4F3EE] cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] border border-[#E5E5E2] bg-white text-[11px] uppercase tracking-[0.04em] font-medium hover:border-black cursor-pointer"
               title="4-Stage Pipeline Debugger"
             >
-              <Layers className="w-3.5 h-3.5 text-[#202B30]" />
+              <Layers className="w-3.5 h-3.5 text-black" />
               <span className="hidden lg:inline">Debug</span>
             </button>
 
@@ -176,9 +187,19 @@ export const StudioPage: React.FC = () => {
               <span className="hidden sm:inline">Save Image</span>
             </button>
             <button
+              onClick={handleExportUSDZ}
+              disabled={exporting}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#E5E5E2] bg-white text-[#141414] text-xs font-medium hover:border-black cursor-pointer"
+              title="Export Apple USDZ for iOS AR Quick Look"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">AR (.USDZ)</span>
+            </button>
+            <button
               onClick={handleExportGLB}
               disabled={exporting}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#202B30] text-white text-xs font-medium hover:bg-[#2C3A40] cursor-pointer"
+              title="Export GLB for Android AR Scene Viewer & 3D viewers"
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{exporting ? 'Exporting...' : 'Export GLB'}</span>

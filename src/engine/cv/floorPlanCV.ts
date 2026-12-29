@@ -30,6 +30,7 @@ import { detectStaircases } from './staircaseDetector';
 import { buildArchitecturalTopology } from './topologyGraph';
 import { buildWallGraph } from './wallGraph';
 import { detectStructuralColumns, reconstructWallNetwork } from './wallReconstruction';
+import { classifyHalfWallsAndRailings, fitCurvedWallChains } from './architecturalFeatures';
 import {
   reasonDimensionsAndScale,
   validateRoomDimensionConsistency,
@@ -285,15 +286,15 @@ async function fetchYoloAndSymbols(
       coordScale === 1
         ? rawDets
         : rawDets.map((d: YoloInferResponse['detections'][number]) => ({
-            ...d,
-            bbox: [
-              d.bbox[0] * coordScale,
-              d.bbox[1] * coordScale,
-              d.bbox[2] * coordScale,
-              d.bbox[3] * coordScale,
-            ] as [number, number, number, number],
-            center: [d.center[0] * coordScale, d.center[1] * coordScale] as [number, number],
-          }));
+          ...d,
+          bbox: [
+            d.bbox[0] * coordScale,
+            d.bbox[1] * coordScale,
+            d.bbox[2] * coordScale,
+            d.bbox[3] * coordScale,
+          ] as [number, number, number, number],
+          center: [d.center[0] * coordScale, d.center[1] * coordScale] as [number, number],
+        }));
     return {
       yoloUsed: Boolean(data?.yoloUsed),
       weightsPresent: Boolean(data?.weightsPresent),
@@ -937,10 +938,10 @@ export async function analyzeFloorPlanImage(options: {
         ocrText: z.label.rawText,
         ocrDimensions: z.matchedDim
           ? {
-              widthM: z.matchedDim.widthM,
-              lengthM: z.matchedDim.lengthM,
-              rawText: z.matchedDim.rawText,
-            }
+            widthM: z.matchedDim.widthM,
+            lengthM: z.matchedDim.lengthM,
+            rawText: z.matchedDim.rawText,
+          }
           : undefined,
         position: [
           Number((z.label.centerX / pixelsPerMeter).toFixed(2)),
@@ -1069,16 +1070,16 @@ export async function analyzeFloorPlanImage(options: {
   const staircases: StaircaseData[] =
     options.floors > 1 || hasStairMarker
       ? detectStaircases({
-          neutralThinMask: wallNet.neutralThinMask,
-          structuralMask: wallNet.cleanWallMask,
-          preprocessedGray: wallNet.preprocessedGray,
-          w,
-          h,
-          pixelsPerMeter,
-          ceilingHeight: options.ceilingHeight,
-          floors: options.floors,
-          roomLabels: ocr.roomLabels,
-        })
+        neutralThinMask: wallNet.neutralThinMask,
+        structuralMask: wallNet.cleanWallMask,
+        preprocessedGray: wallNet.preprocessedGray,
+        w,
+        h,
+        pixelsPerMeter,
+        ceilingHeight: options.ceilingHeight,
+        floors: options.floors,
+        roomLabels: ocr.roomLabels,
+      })
       : [];
 
   // Build explicit Architectural Topology Graph & Planar Wall Graph
@@ -1193,19 +1194,30 @@ export async function analyzeFloorPlanImage(options: {
     },
   };
 
+  const { walls: curvedFittedWalls, curvedWallCount } = fitCurvedWallChains(walls);
+  const {
+    walls: finalWalls,
+    halfWallCount,
+    railingCount,
+  } = classifyHalfWallsAndRailings(curvedFittedWalls, topology.rooms);
+
+  const featureNote =
+    curvedWallCount || halfWallCount || railingCount
+      ? ` Features: ${curvedWallCount} curved, ${halfWallCount} half-wall(s), ${railingCount} railing(s).`
+      : '';
   const cubiNote = cubiDecision.shouldRun
     ? ` CubiCasa (${cubiDecision.reason}): +${cubiRecoveredOpenings} opening(s), ${yoloCubiDisagreements.length} disagreement(s).`
     : '';
   let status: CVAnalysisResult['status'] = 'success';
-  let summaryMessage = `Reconstructed ${topology.rooms.length} space(s), ${walls.length} wall(s), ${classifiedOpenings.length} opening(s), and ${staircases.length} staircase(s) in ${processingMs}ms. ${inferredScaleSource}.${cubiNote}`;
+  let summaryMessage = `Reconstructed ${topology.rooms.length} space(s), ${finalWalls.length} wall(s), ${classifiedOpenings.length} opening(s), and ${staircases.length} staircase(s) in ${processingMs}ms. ${inferredScaleSource}.${featureNote}${cubiNote}`;
 
-  if (topology.rooms.length === 0 && walls.length === 0) {
+  if (topology.rooms.length === 0 && finalWalls.length === 0) {
     status = 'manual_needed';
     summaryMessage =
       'Automatic detection could not isolate enclosed rooms from this drawing. Use Draw Room or Add Wall to trace over the plan.';
   } else if (topology.rooms.length === 0) {
     status = 'partial';
-    summaryMessage = `Reconstructed ${walls.length} connected wall(s), but room boundaries remain open. Bridge gaps with Add Wall or use Draw Room.`;
+    summaryMessage = `Reconstructed ${finalWalls.length} connected wall(s), but room boundaries remain open. Bridge gaps with Add Wall or use Draw Room.`;
   }
 
   return {
@@ -1217,7 +1229,7 @@ export async function analyzeFloorPlanImage(options: {
       unitSystem: 'meters',
       planCategories: planClassification.categories,
       rooms: topology.rooms,
-      walls,
+      walls: finalWalls,
       openings: classifiedOpenings,
       staircases,
       lifts,

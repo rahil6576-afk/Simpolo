@@ -51,6 +51,22 @@ const ROOM_KEYWORDS = [
   'CORRIDOR',
   'TERRACE',
   'SITOUT',
+  'SIT-OUT',
+  'PORCH',
+  'PORTICO',
+  'VERANDA',
+  'VERANDAH',
+  'DECK',
+  'PATIO',
+  'GAZEBO',
+  'PERGOLA',
+  'ATRIUM',
+  'SETBACK',
+  'CARPORT',
+  'STAIR',
+  'STAIRS',
+  'STAIRCASE',
+  'RAMP',
   'POOJA',
   'OFFICE',
   'RECEPTION',
@@ -130,8 +146,25 @@ export interface ScaleIndicator {
  * - 360cm x 420cm
  * - 3600mm x 4200mm
  */
-export function parseDimensionText(text: string): { widthM: number; lengthM: number } | null {
+export function parseDimensionText(
+  text: string,
+  _options?: { defaultImperial?: boolean }
+): { widthM: number; lengthM: number } | null {
   const clean = normalizeOcrDigits(text);
+
+  // Decimal feet pattern (only when at least one value has a decimal point): 14.5' x 14', 12' x 10.5', 23' x 12.5'
+  if (/\d+\.\d+\s*['′]/.test(clean)) {
+    const decFtRegex =
+      /(\d{1,2}(?:\.\d+)?)\s*['′]\s*[xX×*]\s*(\d{1,2}(?:\.\d+)?)\s*['′]/;
+    const decFtMatch = clean.match(decFtRegex);
+    if (decFtMatch) {
+      const w = parseFloat(decFtMatch[1]) * 0.3048;
+      const l = parseFloat(decFtMatch[2]) * 0.3048;
+      if (w > 0.6 && l > 0.6 && w < 50 && l < 50) {
+        return { widthM: Number(w.toFixed(2)), lengthM: Number(l.toFixed(2)) };
+      }
+    }
+  }
 
   // Feet-inches pattern: 12'6" x 11'3" or 12' x 18'6" or 12'-6" x 11'-0"
   const ftRegex =

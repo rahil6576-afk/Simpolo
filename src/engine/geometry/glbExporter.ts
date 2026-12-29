@@ -82,15 +82,68 @@ addEventListener('resize', () => {
     });
 }
 
+/**
+ * Clones the visible mesh hierarchy for GLB export, stripping UI line outlines,
+ * ensuring double-sided floor materials, and separating coplanar floor slabs
+ * so external GLB viewers (which ignore WebGL polygonOffset) render without z-fighting.
+ */
+function sanitizeGroupForGLB(source: THREE.Group): THREE.Group {
+  const clone = source.clone(true);
+  const toRemove: THREE.Object3D[] = [];
+  let floorIdx = 0;
+
+  clone.traverse((obj) => {
+    if (!obj.visible) {
+      toRemove.push(obj);
+      return;
+    }
+    if ((obj as THREE.Line).isLine || (obj as THREE.LineLoop).isLineLoop || (obj as THREE.LineSegments).isLineSegments) {
+      toRemove.push(obj);
+      return;
+    }
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+
+    // Ensure floor slabs never z-fight in viewers that ignore WebGL polygonOffset
+    if (mesh.name.endsWith('_floor')) {
+      mesh.position.y = Math.max(mesh.position.y, 0.01 + floorIdx * 0.004);
+      floorIdx++;
+    }
+
+    if (mesh.material) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const nextMats = mats.map((m) => {
+        const mc = m.clone();
+        if (mesh.name.endsWith('_floor')) {
+          mc.side = THREE.DoubleSide;
+        }
+        return mc;
+      });
+      mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
+    }
+
+    // Recompute normals defensively if missing to prevent black/inverted faces in external viewers
+    if (mesh.geometry && !mesh.geometry.attributes.normal) {
+      mesh.geometry.computeVertexNormals();
+    }
+  });
+
+  for (const r of toRemove) {
+    r.parent?.remove(r);
+  }
+  return clone;
+}
+
 export function exportHouseToGLBBlobUrl(group: THREE.Group): Promise<{
   blobUrl: string;
   sizeBytes: number;
   dispose: () => void;
 }> {
   return new Promise((resolve, reject) => {
+    const cleanGroup = sanitizeGroupForGLB(group);
     const exporter = new GLTFExporter();
     exporter.parse(
-      group,
+      cleanGroup,
       (result) => {
         const blob =
           result instanceof ArrayBuffer
@@ -104,16 +157,17 @@ export function exportHouseToGLBBlobUrl(group: THREE.Group): Promise<{
         });
       },
       (err) => reject(err),
-      { binary: true }
+      { binary: true, onlyVisible: true, truncateDrawRange: true }
     );
   });
 }
 
 export function exportHouseToGLB(group: THREE.Group, filename = 'tilevision-house.glb'): Promise<void> {
   return new Promise((resolve, reject) => {
+    const cleanGroup = sanitizeGroupForGLB(group);
     const exporter = new GLTFExporter();
     exporter.parse(
-      group,
+      cleanGroup,
       (result) => {
         const blob =
           result instanceof ArrayBuffer
@@ -128,7 +182,7 @@ export function exportHouseToGLB(group: THREE.Group, filename = 'tilevision-hous
         resolve();
       },
       (err) => reject(err),
-      { binary: true }
+      { binary: true, onlyVisible: true, truncateDrawRange: true }
     );
   });
 }

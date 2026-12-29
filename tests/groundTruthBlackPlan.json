@@ -1,0 +1,60 @@
+{
+  "imagePath": "C:/Users/RAHIL SUTARIA/.gemini/antigravity/brain/f3ebb031-0269-4a6a-9ede-beb56ca2c64b/.user_uploaded/media_1797847265217_fce0feff.jpg",
+  "overallWidthM": 17.907,
+  "overallHeightM": 14.554,
+  "rooms": [
+    { "id": "master_bedroom", "name": "Master Bedroom", "printedDim": "14.5' x 14'", "expectedAreaSqM": 18.86, "normCenter": [0.21, 0.34] },
+    { "id": "wic", "name": "WIC", "printedDim": "14.5' x 5'", "expectedAreaSqM": 6.74, "normCenter": [0.22, 0.50] },
+    { "id": "master_bath", "name": "Master Bathroom", "printedDim": "", "expectedAreaSqM": 0, "normCenter": [0.19, 0.62] },
+    { "id": "wc", "name": "WC", "printedDim": "", "expectedAreaSqM": 0, "normCenter": [0.16, 0.72] },
+    { "id": "office", "name": "Office", "printedDim": "12' x 10.5'", "expectedAreaSqM": 11.71, "normCenter": [0.22, 0.85] },
+    { "id": "great_room", "name": "Great Room", "printedDim": "23' x 14.5'", "expectedAreaSqM": 30.98, "normCenter": [0.49, 0.36] },
+    { "id": "dining", "name": "Dining", "printedDim": "23' x 9'", "expectedAreaSqM": 19.23, "normCenter": [0.49, 0.53] },
+    { "id": "kitchen", "name": "Kitchen", "printedDim": "23' x 12.5'", "expectedAreaSqM": 26.71, "normCenter": [0.49, 0.70] },
+    { "id": "bedroom_1", "name": "Bedroom 1", "printedDim": "12' x 12'", "expectedAreaSqM": 13.38, "normCenter": [0.76, 0.54] },
+    { "id": "bath", "name": "Bath", "printedDim": "12' x 7'", "expectedAreaSqM": 7.80, "normCenter": [0.80, 0.68] },
+    { "id": "bedroom_2", "name": "Bedroom 2", "printedDim": "12' x 12'", "expectedAreaSqM": 13.38, "normCenter": [0.76, 0.83] }
+  ],
+  "note": "Reference wall/opening segments are sampled in normalized [0..1] image coordinates for precision/recall evaluation.",
+  "wallSpans": [
+    { "id": "w_top_master", "x1": 0.11, "y1": 0.285, "x2": 0.32, "y2": 0.285 },
+    { "id": "w_top_great", "x1": 0.32, "y1": 0.285, "x2": 0.68, "y2": 0.285 },
+    { "id": "w_left_outer", "x1": 0.11, "y1": 0.285, "x2": 0.11, "y2": 0.91 },
+    { "id": "w_bottom_office", "x1": 0.11, "y1": 0.91, "x2": 0.315, "y2": 0.91 },
+    { "id": "w_office_right", "x1": 0.315, "y1": 0.72, "x2": 0.315, "y2": 0.91 },
+    { "id": "w_kitchen_bottom", "x1": 0.315, "y1": 0.765, "x2": 0.645, "y2": 0.765 },
+    { "id": "w_bed2_left", "x1": 0.645, "y1": 0.72, "x2": 0.645, "y2": 0.91 },
+    { "id": "w_bed2_bottom", "x1": 0.645, "y1": 0.91, "x2": 0.85, "y2": 0.91 },
+    { "id": "w_bed1_top", "x1": 0.68, "y1": 0.425, "x2": 0.85, "y2": 0.425 },
+    { "id": "w_bed1_right", "x1": 0.85, "y1": 0.425, "x2": 0.85, "y2": 0.91 },
+    { "id": "w_great_right", "x1": 0.68, "y1": 0.285, "x2": 0.68, "y2": 0.62 },
+    { "id": "w_bath_top", "x1": 0.75, "y1": 0.615, "x2": 0.915, "y2": 0.615 },
+    { "id": "w_bath_right", "x1": 0.915, "y1": 0.615, "x2": 0.915, "y2": 0.74 },
+    { "id": "w_bath_bottom", "x1": 0.75, "y1": 0.74, "x2": 0.915, "y2": 0.74 },
+    { "id": "w_master_right", "x1": 0.32, "y1": 0.285, "x2": 0.32, "y2": 0.615 },
+    { "id": "w_master_bottom", "x1": 0.11, "y1": 0.455, "x2": 0.32, "y2": 0.455 },
+    { "id": "w_wic_bottom", "x1": 0.11, "y1": 0.545, "x2": 0.32, "y2": 0.545 },
+    { "id": "w_mbath_bottom", "x1": 0.11, "y1": 0.675, "x2": 0.32, "y2": 0.675 },
+    { "id": "w_wc_bottom", "x1": 0.11, "y1": 0.765, "x2": 0.315, "y2": 0.765 }
+  ],
+  "doorCenters": [
+    { "id": "d_master_ext", "x": 0.21, "y": 0.285, "kind": "double" },
+    { "id": "d_master_great", "x": 0.32, "y": 0.32, "kind": "single" },
+    { "id": "d_great_ext_r", "x": 0.655, "y": 0.46, "kind": "single" },
+    { "id": "d_bed1", "x": 0.68, "y": 0.47, "kind": "single" },
+    { "id": "d_bed2", "x": 0.68, "y": 0.74, "kind": "single" },
+    { "id": "d_porch_left", "x": 0.355, "y": 0.765, "kind": "single" },
+    { "id": "d_porch_right", "x": 0.605, "y": 0.765, "kind": "single" },
+    { "id": "d_office", "x": 0.21, "y": 0.765, "kind": "single" }
+  ],
+  "windowCenters": [
+    { "id": "win_great_top_l", "x": 0.41, "y": 0.285 },
+    { "id": "win_great_top_r", "x": 0.59, "y": 0.285 },
+    { "id": "win_kitchen_bot", "x": 0.48, "y": 0.765 },
+    { "id": "win_office_bot_l", "x": 0.16, "y": 0.91 },
+    { "id": "win_office_bot_r", "x": 0.25, "y": 0.91 },
+    { "id": "win_bed1_r", "x": 0.85, "y": 0.50 },
+    { "id": "win_bed2_r", "x": 0.85, "y": 0.82 },
+    { "id": "win_bath_r", "x": 0.915, "y": 0.68 }
+  ]
+}

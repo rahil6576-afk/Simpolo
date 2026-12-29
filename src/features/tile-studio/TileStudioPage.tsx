@@ -34,8 +34,9 @@ import type {
   TileProduct,
 } from '../../types';
 import { TileTexturePreview3D } from './TileTexturePreview3D';
+import { CatalogueImporterPanel } from './CatalogueImporterPanel';
 
-type StudioTab = 'library' | 'texture' | 'catalogue' | 'collections' | 'compare';
+type StudioTab = 'library' | 'texture' | 'catalogue' | 'importer' | 'collections' | 'compare';
 
 const ALL_CATEGORIES: TileCategory[] = [
   'Marble',
@@ -383,6 +384,7 @@ export const TileStudioPage: React.FC = () => {
             { id: 'library', label: 'Tile Library', icon: Grid2x2 },
             { id: 'texture', label: 'Texture Studio', icon: Sliders },
             { id: 'catalogue', label: 'PDF Catalogue Import', icon: FileText },
+            { id: 'importer', label: 'Importer & Audit', icon: Sparkles },
             { id: 'collections', label: 'Collections', icon: Layers },
             { id: 'compare', label: `Compare (${compareIds.length})`, icon: Columns3 },
           ].map((item) => {
@@ -1195,6 +1197,17 @@ export const TileStudioPage: React.FC = () => {
               </div>
             )}
           </div>
+        )}
+
+        {tab === 'importer' && (
+          <CatalogueImporterPanel
+            allTiles={allTiles}
+            collections={tileCollections}
+            onUpsertTiles={async (tiles) => {
+              addCustomTilesBulk(tiles);
+            }}
+            onOpenLibrary={() => setTab('library')}
+          />
         )}
 
         {tab === 'collections' && (

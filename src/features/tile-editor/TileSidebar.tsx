@@ -64,20 +64,20 @@ export const TileSidebar: React.FC = () => {
   }, [customTiles, search, category, finishFilter]);
 
   return (
-    <aside className="w-full lg:w-90 border-t lg:border-t-0 lg:border-l border-[#E3E5E0] bg-white flex flex-col h-full overflow-hidden">
+    <aside className="w-full lg:w-90 border-t lg:border-t-0 lg:border-l border-[#E5E5E2] bg-white flex flex-col h-full overflow-hidden">
       {/* Header: Active Surface + Tabs */}
-      <div className="p-3.5 border-b border-[#E3E5E0] space-y-2.5">
+      <div className="p-3.5 border-b border-[#E5E5E2] space-y-2.5">
         <div className="flex items-center justify-between">
           <div>
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#3978D5]">
+            <div className="text-[9px] font-semibold uppercase tracking-[0.14em] text-[#C8102E]">
               Active Surface
             </div>
-            <div className="text-sm font-medium text-[#202A2A] truncate">{surfaceLabel}</div>
+            <div className="text-sm font-semibold text-black truncate">{surfaceLabel}</div>
           </div>
           <div className="flex items-center gap-1.5">
             <button
               onClick={() => setPage('tile-studio')}
-              className="text-[11px] text-[#3978D5] hover:bg-[#3978D5]/8 font-medium px-2 py-1 rounded border border-[#3978D5]/30 cursor-pointer"
+              className="text-[10px] uppercase tracking-[0.08em] text-black hover:bg-[#F6F6F3] font-semibold px-2.5 py-1 rounded-[2px] border border-[#D4D4D0] cursor-pointer"
               title="Open Tile Studio"
             >
               Tile Studio
@@ -85,7 +85,7 @@ export const TileSidebar: React.FC = () => {
             {currentTile && (
               <button
                 onClick={resetSelectedSurface}
-                className="flex items-center gap-1 text-[11px] text-[#78827D] hover:text-[#202A2A] px-2 py-1 rounded border border-[#E3E5E0] cursor-pointer"
+                className="flex items-center gap-1 text-[10px] uppercase tracking-[0.06em] text-[#76767A] hover:text-black px-2 py-1 rounded-[2px] border border-[#E5E5E2] cursor-pointer"
                 title="Reset selected surface"
               >
                 <Undo2 className="w-3 h-3" />
@@ -95,15 +95,15 @@ export const TileSidebar: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-1 bg-[#F4F3EE] p-1 rounded-lg border border-[#E3E5E0]">
+        <div className="grid grid-cols-2 gap-1 bg-[#F6F6F3] p-0.5 rounded-[2px] border border-[#E5E5E2]">
           <button
             onClick={() => {
               if (selectedRoom) selectSurface(`${selectedRoom.id}::floor`);
             }}
-            className={`py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+            className={`py-1.5 text-[10px] uppercase tracking-[0.08em] font-semibold rounded-[1px] transition-colors cursor-pointer ${
               !isWallSurface
-                ? 'bg-[#202B30] text-white'
-                : 'text-[#78827D] hover:text-[#202A2A]'
+                ? 'bg-black text-white'
+                : 'text-[#76767A] hover:text-black'
             }`}
           >
             Floor Tiles
@@ -113,33 +113,33 @@ export const TileSidebar: React.FC = () => {
               const firstWall = selectedRoom?.wallIds[0] ?? floorPlan.walls[0]?.id;
               if (firstWall && !isWallSurface) selectSurface(`wall::${firstWall}`);
             }}
-            className={`py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+            className={`py-1.5 text-[10px] uppercase tracking-[0.08em] font-semibold rounded-[1px] transition-colors cursor-pointer ${
               isWallSurface
-                ? 'bg-[#202B30] text-white'
-                : 'text-[#78827D] hover:text-[#202A2A]'
+                ? 'bg-black text-white'
+                : 'text-[#76767A] hover:text-black'
             }`}
           >
             Wall Tiles
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-1 bg-[#F4F3EE] p-1 rounded-lg border border-[#E3E5E0]">
+        <div className="grid grid-cols-2 gap-1 bg-[#F6F6F3] p-0.5 rounded-[2px] border border-[#E5E5E2]">
           <button
             onClick={() => setActiveTab('catalog')}
-            className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+            className={`py-1.5 text-[11px] font-medium rounded-[1px] transition-colors cursor-pointer ${
               activeTab === 'catalog'
-                ? 'bg-white text-[#202A2A] shadow-2xs'
-                : 'text-[#78827D] hover:text-[#202A2A]'
+                ? 'bg-white text-black font-semibold'
+                : 'text-[#76767A] hover:text-black'
             }`}
           >
-            Material Library ({TILE_CATALOG.length})
+            Catalogue ({TILE_CATALOG.length})
           </button>
           <button
             onClick={() => setActiveTab('settings')}
-            className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+            className={`py-1.5 text-[11px] font-medium rounded-[1px] transition-colors cursor-pointer ${
               activeTab === 'settings'
-                ? 'bg-white text-[#202A2A] shadow-2xs'
-                : 'text-[#78827D] hover:text-[#202A2A]'
+                ? 'bg-white text-black font-semibold'
+                : 'text-[#76767A] hover:text-black'
             }`}
           >
             Layout & Grout
@@ -158,19 +158,19 @@ export const TileSidebar: React.FC = () => {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search marble, 600x1200, oak..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F4F3EE] border border-[#E3E5E0] rounded-lg focus:outline-none focus:bg-white focus:border-[#3978D5]"
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F6F6F3] border border-[#E5E5E2] rounded-[2px] focus:outline-none focus:bg-white focus:border-black"
               />
             </div>
 
-            <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+            <div className="flex gap-1 overflow-x-auto pb-0.5">
               {CATEGORIES.map((cat) => (
                 <button
                   key={cat}
                   onClick={() => setCategory(cat)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] whitespace-nowrap border transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-[2px] text-[10px] uppercase tracking-[0.04em] whitespace-nowrap border transition-colors cursor-pointer ${
                     category === cat
-                      ? 'bg-[#202B30] text-white border-[#202B30]'
-                      : 'bg-[#F4F3EE] text-[#78827D] border-[#E3E5E0] hover:text-[#202A2A]'
+                      ? 'bg-black text-white border-black font-semibold'
+                      : 'bg-[#F6F6F3] text-[#464649] border-[#E5E5E2] hover:border-black hover:text-black'
                   }`}
                 >
                   {cat}
@@ -183,10 +183,10 @@ export const TileSidebar: React.FC = () => {
                 <button
                   key={fin}
                   onClick={() => setFinishFilter(fin)}
-                  className={`px-2 py-0.5 rounded text-[10px] whitespace-nowrap border transition-colors cursor-pointer ${
+                  className={`px-2 py-0.5 rounded-[2px] text-[10px] whitespace-nowrap border transition-colors cursor-pointer ${
                     finishFilter === fin
-                      ? 'bg-[#3978D5]/12 text-[#3978D5] border-[#3978D5]/30 font-medium'
-                      : 'bg-white text-[#78827D] border-[#E3E5E0] hover:text-[#202A2A]'
+                      ? 'bg-black text-white border-black font-medium'
+                      : 'bg-white text-[#76767A] border-[#E5E5E2] hover:text-black'
                   }`}
                 >
                   {fin === 'All' ? 'All Finishes' : fin}
@@ -205,39 +205,39 @@ export const TileSidebar: React.FC = () => {
                 <button
                   key={tile.id}
                   onClick={() => applyTileToSelectedSurface(tile.id)}
-                  className={`text-left rounded-xl border p-2 transition-all cursor-pointer group ${
+                  className={`text-left rounded-[2px] border p-2 transition-all cursor-pointer group ${
                     isSelected
-                      ? 'border-[#3978D5] bg-[#3978D5]/5 ring-1 ring-[#3978D5]'
-                      : 'border-[#E3E5E0] bg-white hover:border-[#202B30]/40'
+                      ? 'border-black bg-[#F6F6F3] ring-1 ring-black'
+                      : 'border-[#E5E5E2] bg-white hover:border-[#464649]'
                   }`}
                 >
-                  <div className="relative aspect-square rounded-lg overflow-hidden bg-[#F4F3EE] mb-2">
+                  <div className="relative aspect-square overflow-hidden bg-[#F6F6F3] mb-2">
                     <img
                       src={thumbUrl}
                       alt={tile.name}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
                     {isSelected && (
-                      <div className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[#3978D5] text-white flex items-center justify-center shadow">
+                      <div className="absolute top-1.5 right-1.5 w-5 h-5 bg-black text-white flex items-center justify-center">
                         <Check className="w-3 h-3" />
                       </div>
                     )}
-                    <span className="absolute bottom-1.5 left-1.5 text-[9px] font-mono-tech bg-[#202B30]/85 text-white px-1.5 py-0.5 rounded">
+                    <span className="absolute bottom-1.5 left-1.5 text-[9px] font-mono-tech bg-black/85 text-white px-1.5 py-0.5">
                       {tile.widthMm}×{tile.heightMm}
                     </span>
                   </div>
 
-                  <div className="text-xs font-medium text-[#202A2A] leading-snug line-clamp-1">
+                  <div className="text-xs font-semibold text-black leading-snug line-clamp-1">
                     {tile.name}
                   </div>
-                  <div className="text-[10px] text-[#78827D] truncate mt-0.5">
+                  <div className="text-[10px] text-[#76767A] truncate mt-0.5">
                     {tile.materialType}
                   </div>
                   <div className="flex items-center justify-between mt-1.5 text-[10px]">
-                    <span className="px-1.5 py-0.5 rounded bg-[#F4F3EE] text-[#202A2A]">
+                    <span className="px-1.5 py-0.5 bg-[#F6F6F3] text-[#464649] border border-[#E5E5E2]">
                       {tile.finish}
                     </span>
-                    <span className="font-mono-tech font-medium text-[#202A2A]">
+                    <span className="font-mono-tech font-medium text-black">
                       ₹{pricePerSqM}/m²
                     </span>
                   </div>
@@ -248,15 +248,15 @@ export const TileSidebar: React.FC = () => {
 
           {/* Selected Product Detail Footer */}
           {currentTile && (
-            <div className="p-3 border-t border-[#E3E5E0] bg-[#F4F3EE] space-y-2.5">
+            <div className="p-3 border-t border-[#E5E5E2] bg-[#F6F6F3] space-y-2.5">
               <div className="flex items-center gap-2.5">
                 <img
                   src={getTileThumbnailDataUrl(currentTile)}
                   alt={currentTile.name}
-                  className="w-11 h-11 rounded-lg object-cover border border-[#E3E5E0]"
+                  className="w-11 h-11 object-cover border border-[#E5E5E2]"
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs font-semibold text-[#202A2A] truncate">
+                  <div className="text-xs font-semibold text-black truncate">
                     {currentTile.name}
                   </div>
                   <div className="text-[11px] text-[#78827D]">

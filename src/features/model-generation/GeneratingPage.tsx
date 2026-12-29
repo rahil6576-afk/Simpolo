@@ -28,17 +28,20 @@ export const GeneratingPage: React.FC = () => {
   }, [setPage]);
 
   return (
-    <div className="min-h-screen bg-[#FAF8F4] text-[#1F1E1C] flex items-center justify-center p-6">
-      <div className="max-w-md w-full bg-white border border-[#E6E0D6] rounded-2xl p-8 shadow-sm space-y-6">
-        <div className="flex items-center gap-3">
-          <Loader2 className="w-6 h-6 text-[#9A7B56] animate-spin" />
+    <div className="min-h-screen bg-[#F6F6F3] text-[#141414] flex items-center justify-center p-6">
+      <div className="max-w-md w-full bg-white border border-[#E5E5E2] rounded-[2px] p-8 space-y-6">
+        <div className="flex items-center gap-3.5 border-b border-[#E5E5E2] pb-5">
+          <Loader2 className="w-5 h-5 text-[#C8102E] animate-spin shrink-0" />
           <div>
-            <h2 className="font-serif-display text-2xl font-semibold">
-              Building 3D Architecture
+            <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#76767A] mb-0.5">
+              Simpolo Design Studio
+            </div>
+            <h2 className="text-xl font-semibold tracking-tight text-black">
+              Constructing 3D Space
             </h2>
-            <p className="text-xs text-[#6B655E]">
-              {floorPlan.rooms.length} rooms · {floorPlan.walls.length} walls ·{' '}
-              {floorPlan.ceilingHeight}m ceiling
+            <p className="text-xs font-mono-tech text-[#464649] mt-0.5">
+              {floorPlan.rooms.length} spaces · {floorPlan.walls.length} walls ·{' '}
+              {floorPlan.ceilingHeight}m height
             </p>
           </div>
         </div>
@@ -48,17 +51,17 @@ export const GeneratingPage: React.FC = () => {
             const done = idx < stepIdx;
             const active = idx === stepIdx;
             return (
-              <div key={label} className="flex items-center gap-2.5 text-xs">
+              <div key={label} className="flex items-center gap-3 text-xs">
                 <CheckCircle2
-                  className={`w-4 h-4 shrink-0 ${
+                  className={`w-4 h-4 shrink-0 transition-colors ${
                     done
-                      ? 'text-[#2E7D5B]'
+                      ? 'text-[#1F7A54]'
                       : active
-                      ? 'text-[#9A7B56]'
-                      : 'text-[#D5CDC0]'
+                      ? 'text-[#C8102E]'
+                      : 'text-[#D4D4D0]'
                   }`}
                 />
-                <span className={done || active ? 'text-[#1F1E1C]' : 'text-[#9A948C]'}>
+                <span className={done || active ? 'text-black font-medium' : 'text-[#9A9A95]'}>
                   {label}
                 </span>
               </div>

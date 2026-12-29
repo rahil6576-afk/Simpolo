@@ -523,9 +523,29 @@ export function reconstructRoomPolygons(options: {
       }
     }
 
+    // Compute tight building bounding box from real structural walls (padded by 16px for thin
+    // exterior doors/windows/curved railings) so outer dimension lines, title text, and sheet
+    // borders never trap the exterior flood-fill or create floor polygons outside the building.
+    let bMinX = w, bMaxX = 0, bMinY = h, bMaxY = 0;
+    for (const wl of mergedWalls) {
+      bMinX = Math.min(bMinX, wl.x1, wl.x2);
+      bMaxX = Math.max(bMaxX, wl.x1, wl.x2);
+      bMinY = Math.min(bMinY, wl.y1, wl.y2);
+      bMaxY = Math.max(bMaxY, wl.y1, wl.y2);
+    }
+    const pad = 16;
+    const hasBounds = bMaxX > bMinX && bMaxY > bMinY;
+    const cropX0 = hasBounds ? Math.max(0, Math.floor(bMinX - pad)) : 0;
+    const cropX1 = hasBounds ? Math.min(w - 1, Math.ceil(bMaxX + pad)) : w - 1;
+    const cropY0 = hasBounds ? Math.max(0, Math.floor(bMinY - pad)) : 0;
+    const cropY1 = hasBounds ? Math.min(h - 1, Math.ceil(bMaxY + pad)) : h - 1;
+
     const silhouetteBlock = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
-      if (wallHalo[i] || envelopeMask[i] || labelMap[i] > 0) silhouetteBlock[i] = 1;
+    for (let y = cropY0; y <= cropY1; y++) {
+      for (let x = cropX0; x <= cropX1; x++) {
+        const i = y * w + x;
+        if (wallHalo[i] || envelopeMask[i] || labelMap[i] > 0) silhouetteBlock[i] = 1;
+      }
     }
     // Bridge 1-2px hairline gaps in curved balcony railings so exterior floodExt doesn't leak in
     const closedSilhouette = new Uint8Array(silhouetteBlock);
