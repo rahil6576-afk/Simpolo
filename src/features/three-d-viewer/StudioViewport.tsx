@@ -123,16 +123,58 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({ houseGroupRef })
       gl.xr.enabled = true;
       gl.xr.setReferenceSpaceType('local-floor');
 
-      // Drive the Three.js WebXR stereo render loop explicitly so headsets never show a black screen
+      // Drive the Three.js WebXR stereo render loop explicitly & place user at center of the house at 1:1 scale
       const xrScene = sceneRef.current;
       const xrCamera = cameraRef.current;
+      const prevScenePos = xrScene ? xrScene.position.clone() : new THREE.Vector3();
+      const prevBg = xrScene ? xrScene.background : null;
+
+      if (xrScene) {
+        // Center the house horizontally at the VR origin so the user stands inside at y = 0 (local-floor)
+        xrScene.position.set(-sceneCenter[0], 0, -sceneCenter[1]);
+        xrScene.background = new THREE.Color('#EAE7E1');
+      }
+
       session.addEventListener('end', () => {
         gl.setAnimationLoop(null);
+        if (xrScene) {
+          xrScene.position.copy(prevScenePos);
+          xrScene.background = prevBg;
+        }
         setVrActive(false);
       });
+
       await gl.xr.setSession(session);
       if (xrScene && xrCamera) {
+        const moveVec = new THREE.Vector3();
+        const forward = new THREE.Vector3();
+        const right = new THREE.Vector3();
+
         gl.setAnimationLoop(() => {
+          // Smooth thumbstick walkthrough using any connected WebXR controller
+          const xrSession = gl.xr.getSession();
+          if (xrSession) {
+            const xrCam = gl.xr.getCamera();
+            xrCam.getWorldDirection(forward);
+            forward.y = 0;
+            if (forward.lengthSq() > 0.0001) forward.normalize();
+            right.crossVectors(forward, THREE.Object3D.DEFAULT_UP).normalize();
+
+            for (const source of xrSession.inputSources) {
+              const gp = source.gamepad;
+              if (!gp || gp.axes.length < 4) continue;
+              const axX = Math.abs(gp.axes[2]) > 0.15 ? gp.axes[2] : 0;
+              const axY = Math.abs(gp.axes[3]) > 0.15 ? gp.axes[3] : 0;
+              if (axX !== 0 || axY !== 0) {
+                const speed = 0.045;
+                moveVec
+                  .set(0, 0, 0)
+                  .addScaledVector(forward, -axY * speed)
+                  .addScaledVector(right, axX * speed);
+                xrScene.position.sub(moveVec);
+              }
+            }
+          }
           gl.render(xrScene, xrCamera);
         });
       }
